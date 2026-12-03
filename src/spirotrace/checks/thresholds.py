@@ -27,6 +27,10 @@ REAL_SCANS_NOV26 = (
     "set on the 3 Nov 2026 look at flagged cells of the real scans, counts and "
     "measurements only (decisions.md); synthetic cells in tests/test_checks_image.py"
 )
+REAL_SCANS_DEC26 = (
+    "set on the 4 Dec 2026 counts of the red measurements of the real scans, counts "
+    "and measurements only (decisions.md); synthetic cells in tests/test_checks_image.py"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,7 +239,12 @@ THRESHOLDS: dict[str, Threshold] = {
         "synthetic short dash is 0.004",
     ),
     "red_text_fraction": Threshold(
-        0.02, SYNTHETIC_CELLS, "red-pixel fraction of a cell; black digits give 0"
+        0.15,
+        REAL_SCANS_DEC26,
+        "red-pixel fraction of a value cell's word box; on the real scans red print "
+        "measures 0.20 to 0.55 and black print in a scan with colour noise 0.02 to "
+        "0.12 (columns never printed in red), with no cell between; a clean black "
+        "digit gives 0",
     ),
     "red_pixel_dominance": Threshold(
         60, SYNTHETIC_CELLS, "red minus the larger of green and blue, 0 to 255"
