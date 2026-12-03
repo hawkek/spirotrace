@@ -99,6 +99,33 @@ def test_column_names() -> None:
     assert column_name(key(P.FEV1, R.POST_TRIAL, 3)) == "FEV1_post_trial_3"
     assert column_name(key(P.TLC, R.MEASURED)) == "TLC_measured"
     assert column_name(key(P.AGE, R.MEASURED)) == "age_measured"
+    # a second column of one kind on the page (the second Z-Score column)
+    assert column_name(key(P.FEV1, R.Z)) == "FEV1_z"
+    assert column_name(key(P.FEV1, R.Z, 2)) == "FEV1_z_2"
+
+
+def test_second_z_column_has_its_own_name_everywhere() -> None:
+    # some reports print a second Z-Score column (another reference equation); it
+    # shared the first z's name, so the wide table kept only the first
+    rec = cells({**SPEC, (P.FEV1, R.Z, 2): "-0.80"})
+    store = RawStore(
+        records=[ReadRecord(rec.record, dict(rec.observations), list(rec.conditions))],
+        pages=[Page(HASH, 1, "summary", 1, 40, 0, 0.0, 0.2, TextSource.TEXT_LAYER)],
+        flags=run(rec),
+        file_names={HASH: "11.pdf"},
+    )
+    s = default_settings()
+    resolved = resolve_records(store, merge_events([]), s)
+    d = build_dataset(store, resolved, derive_records(resolved, s))
+    row = d.wide_rows[0]
+    assert row["FEV1_z"] == "-0.5" and row["FEV1_z_2"] == "-0.8"
+    assert d.wide_columns.index("FEV1_z_2") == d.wide_columns.index("FEV1_z") + 1
+    long_names = [r["name"] for r in d.values_long]
+    assert long_names.count("FEV1_z") == 1 and long_names.count("FEV1_z_2") == 1
+    entry = {r["name"]: r for r in dictionary_rows(d, 1) if r["section"] == "column"}
+    assert entry["FEV1_z_2"]["display_position"] == "2"
+    assert "second column of this kind" in entry["FEV1_z_2"]["description"]
+    assert entry["FEV1_z"]["display_position"] == ""
 
 
 def test_wide_table_blanks_by_the_derive_rule_with_reasons() -> None:
