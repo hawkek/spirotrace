@@ -140,6 +140,10 @@ ROLE_DESCRIPTIONS: dict[ColumnRole, str] = {
 POSITION_NOTE = (
     "display position 1 is the Best column; the trials follow in their printed order"
 )
+SECOND_COLUMN_NOTE = (
+    "a second column of this kind on the page (a second Z-Score column is a z-score "
+    "from another reference equation; the note gli.second_z_identified names it)"
+)
 
 DERIVED_DESCRIPTIONS: dict[str, str] = {
     "ratio_below_lln": "pre-bronchodilator FEV1/FVC below the lower limit (printed z, else value against printed LLN)",
@@ -204,6 +208,8 @@ def dictionary_rows(dataset: Dataset, n_records: int) -> list[Row]:
             desc = f"{PARAMETER_DESCRIPTIONS.get(key.parameter, key.parameter.value)}: {ROLE_DESCRIPTIONS[key.column_role]}"
             if key.column_role in TRIAL_ROLES:
                 desc += f"; {POSITION_NOTE}"
+            elif key.display_position > 1:
+                desc += f"; {SECOND_COLUMN_NOTE}"
             ratio = key.parameter in RATIO_PARAMETERS and key.column_role in VALUE_ROLES
             rows.append(
                 {
@@ -212,7 +218,7 @@ def dictionary_rows(dataset: Dataset, n_records: int) -> list[Row]:
                     "parameter": key.parameter.value,
                     "column_role": key.column_role.value,
                     "display_position": str(key.display_position)
-                    if key.column_role in TRIAL_ROLES
+                    if key.column_role in TRIAL_ROLES or key.display_position > 1
                     else "",
                     "kind": kind_of(key.parameter).value,
                     "unit": dataset.units.get(name, ""),
