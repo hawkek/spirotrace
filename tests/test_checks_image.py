@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from checks_helpers import HASH, FakeRecord, P, R, flags_of, record, run
 from pdf_helpers import PAGE_H, PAGE_W
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from spirotrace import pipeline
 from spirotrace.checks import THRESHOLDS, Severity
@@ -53,6 +53,13 @@ def draw_cell(
         y = (y0 + y1) // 2
         d.line((x0 - 2, y, x1 + 2, y), fill=fill, width=2)
     return im
+
+
+def draw_word(text: str, *, fill: tuple[int, int, int] = BLACK) -> Image.Image:
+    """The digits alone, as a text-layer word box holds them: no slot around them.
+    Red print fills a far larger share of such a box than of a column slot."""
+    cell = draw_cell(text, fill=fill)
+    return cell.crop(ImageOps.invert(cell.convert("L")).getbbox())
 
 
 # --- the measurements the thresholds were set on -----------------------------------
@@ -106,12 +113,28 @@ def test_empty_cell_ink_cut_sits_between_the_real_blanks_and_numbers() -> None:
 def test_red_fraction_separates_red_print_from_black_and_grey() -> None:
     dom = int(THRESHOLDS["red_pixel_dominance"].value)
     cut = THRESHOLDS["red_text_fraction"].value
-    red = red_fraction_of(draw_cell("3.05", fill=RED), dom)
-    scan = red_fraction_of(draw_cell("3.05", fill=SCAN_RED), dom)
+    red = red_fraction_of(draw_word("3.05", fill=RED), dom)
+    scan = red_fraction_of(draw_word("3.05", fill=SCAN_RED), dom)
     print(f"red: red {red:.3f} scanned red {scan:.3f} (cut {cut})")
-    assert red_fraction_of(draw_cell("3.05"), dom) == 0.0
-    assert red_fraction_of(draw_cell("3.05", fill=(90, 90, 90)), dom) == 0.0
+    assert red_fraction_of(draw_word("3.05"), dom) == 0.0
+    assert red_fraction_of(draw_word("3.05", fill=(90, 90, 90)), dom) == 0.0
     assert cut <= scan <= red
+
+
+REAL_RED_PRINT = (0.20, 0.546)
+"""Red share of the 183 value cells printed in red on the real scans (lowest and
+highest): 140 lab cells, in the measured and pre columns only, and 43 device
+cells (0.271 to 0.510), 29 of them with the report's star."""
+REAL_RED_NOISE = (0.020, 0.12)
+"""Red share of 307 lab cells in black print that the first cut of 0.02 called
+red: LLN, predicted, ULN, percent predicted and z, columns never printed in red
+(colour noise of the scan). No cell of either layout measured 0.12 to 0.20."""
+
+
+def test_red_cut_sits_between_the_real_colour_noise_and_red_print() -> None:
+    cut = THRESHOLDS["red_text_fraction"].value
+    assert REAL_RED_NOISE[1] < cut < REAL_RED_PRINT[0]
+    assert "real scans" in THRESHOLDS["red_text_fraction"].source
 
 
 def test_image_thresholds_come_from_the_table_with_a_source() -> None:
@@ -149,12 +172,17 @@ class DrawnPage:
         self.n = 0
         self.rendered = 0
 
-    def place(self, cell: Image.Image | None) -> tuple[float, float, float, float]:
-        """Paste ``cell`` on the next row and return its page-normalised box."""
+    def place(
+        self, cell: Image.Image | None, *, word: bool = False
+    ) -> tuple[float, float, float, float]:
+        """Paste ``cell`` on the next row and return its page-normalised box: the
+        column slot, or with ``word`` the pasted image's own size (a word box)."""
         x0, y0 = 0.3, 0.1 + 0.03 * self.n
         self.n += 1
         if cell is not None:
             self.image.paste(cell, (int(x0 * W), int(y0 * H)))
+        if word and cell is not None:
+            return (x0, y0, x0 + cell.size[0] / W, y0 + cell.size[1] / H)
         return (x0, y0, x0 + CELL_W, y0 + CELL_H)
 
     def render(self, data: bytes, index: int, dpi: int, rotation: int) -> Image.Image:
@@ -189,7 +217,11 @@ def drawn_record() -> tuple[FakeRecord, DrawnPage, dict[str, ObservationKey]]:
             rec, P.FVC, R.TRIAL, "3.70", pg.place(draw_cell("3.70", strike=True)), 2
         ),
         "red": put(
-            rec, P.TLC, R.MEASURED, "5.10", pg.place(draw_cell("5.10", fill=RED))
+            rec,
+            P.TLC,
+            R.MEASURED,
+            "5.10",
+            pg.place(draw_word("5.10", fill=RED), word=True),
         ),
         "blank": put(
             rec,
@@ -272,7 +304,7 @@ def test_strike_is_looked_for_on_trial_cells_only() -> None:
     pre = put(rec, P.FEV1, R.PRE, "3.05", pg.place(draw_cell("3.05", strike=True)))
     lab = put(rec, P.TLC, R.MEASURED, "5.10", pg.place(draw_cell("5.10", strike=True)))
     red = put(
-        rec, P.FVC, R.PCTPRED, "98", pg.place(draw_cell("98", fill=RED, strike=True))
+        rec, P.FVC, R.PCTPRED, "98", pg.place(draw_word("98", fill=RED), word=True)
     )
     trial = put(
         rec, P.FVC, R.TRIAL, "3.70", pg.place(draw_cell("3.70", strike=True)), 2
@@ -424,9 +456,12 @@ def test_pipeline_runs_the_stage_only_when_image_checks_is_true(
         w, h = int(PAGE_W * dpi / 72), int(PAGE_H * dpi / 72)
         im = Image.new("RGB", (w, h), (255, 255, 255))
         d = ImageDraw.Draw(im)
+        # the shared box is far larger than a word box, so the print fills it:
+        # red print covers a fifth or more of a real word box
+        big = ImageFont.load_default(size=60)
         at = (int(0.1 * w) + 4, int(0.1 * h) + 2)
-        d.text(at, "3.05", font=FONT, fill=RED)
-        x0, y0, x1, y1 = d.textbbox(at, "3.05", font=FONT)
+        d.text(at, "3.05 3.05", font=big, fill=RED)
+        x0, y0, x1, y1 = d.textbbox(at, "3.05 3.05", font=big)
         d.line((x0 - 2, (y0 + y1) // 2, x1 + 2, (y0 + y1) // 2), fill=RED, width=2)
         return im
 
