@@ -99,9 +99,16 @@ def _no_notice(_: str) -> None:
 
 
 def column_name(key: ObservationKey) -> str:
-    """``<parameter>_<role>``, with ``_<position>`` for trial and trend roles."""
+    """``<parameter>_<role>``, with ``_<position>`` for trial and trend roles and
+    for a second column of any other role (``FEV1_z_2``)."""
     name = f"{key.parameter.value}_{key.column_role.value}"
-    if key.column_role in TRIAL_ROLES or key.column_role in TREND_ROLES:
+    # some reports print a second Z-Score column from another reference equation;
+    # without the suffix it took the first z's name and the wide table kept one
+    if (
+        key.column_role in TRIAL_ROLES
+        or key.column_role in TREND_ROLES
+        or key.display_position > 1
+    ):
         name += f"_{key.display_position}"
     return name
 
