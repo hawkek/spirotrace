@@ -171,6 +171,36 @@ def test_correction_fills_the_cell_and_derives() -> None:
     )
 
 
+def test_sex_and_smoking_are_written_in_one_letter_case() -> None:
+    # the two report types print these in different case ("female" and "Female",
+    # "FORMER" and "Former"), which split one category in two for every reader
+    rec = cells(
+        {**SPEC, (P.SEX, R.MEASURED): "female", (P.SMOKER, R.MEASURED): "FORMER"}
+    )
+    store = RawStore(
+        records=[ReadRecord(rec.record, dict(rec.observations), list(rec.conditions))],
+        pages=[Page(HASH, 1, "summary", 1, 40, 0, 0.0, 0.2, TextSource.TEXT_LAYER)],
+        flags=run(rec),
+        file_names={HASH: "11.pdf"},
+    )
+    s = default_settings()
+    resolved = resolve_records(store, merge_events([]), s)
+    d = build_dataset(store, resolved, derive_records(resolved, s))
+    row = d.wide_rows[0]
+    assert row["sex_measured"] == "Female" and row["smoker_measured"] == "Former"
+    long = {r["name"]: r for r in d.values_long}
+    # the long file agrees with the wide table and keeps what was printed beside it
+    assert long["sex_measured"]["value"] == "Female"
+    assert long["sex_measured"]["raw_text"] == "female"
+    assert long["smoker_measured"]["value"] == "Former"
+    assert long["smoker_measured"]["raw_text"] == "FORMER"
+    # the resolved value itself is untouched: only the dataset's spelling changes
+    assert resolved.values[key(P.SEX, R.MEASURED)].resolved.parsed_text == "female"
+    entry = {r["name"]: r for r in dictionary_rows(d, 1) if r["section"] == "column"}
+    assert "one letter case" in entry["sex_measured"]["description"]
+    assert "one letter case" in entry["smoker_measured"]["description"]
+
+
 def test_long_free_text_and_site_identifiers() -> None:
     store, resolved, derived = pipeline_objects()
     d = build_dataset(store, resolved, derived)

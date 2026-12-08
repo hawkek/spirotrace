@@ -76,9 +76,11 @@ PARAMETER_DESCRIPTIONS: dict[Parameter, str] = {
     Parameter.HEIGHT: "standing height",
     Parameter.WEIGHT: "body weight",
     Parameter.BMI: "body mass index",
-    Parameter.SEX: "sex as printed",
+    Parameter.SEX: "sex, written in one letter case whatever the report printed",
     Parameter.ETHNICITY: "ethnic group as printed (needed by the GLI-2012 equations)",
-    Parameter.SMOKER: "smoking status as printed",
+    Parameter.SMOKER: (
+        "smoking status, written in one letter case whatever the report printed"
+    ),
     Parameter.TEST_DATE: "date of the test, ISO format",
     Parameter.HAEMOGLOBIN: "haemoglobin used for the DLCO correction",
     Parameter.BAROMETRIC_PRESSURE: "barometric pressure at the test",

@@ -90,6 +90,12 @@ FREE_TEXT_COLUMNS: tuple[str, ...] = (
     "status",
 )
 
+# Category fields the report types print in different letter case ("female" and
+# "Female", "FORMER" and "Former"). Written as printed they split one category
+# in two for every reader of the dataset, so the dataset writes them with a
+# capital first letter and the rest lower case; the raw text stays as printed.
+ONE_LETTER_CASE: frozenset[Parameter] = frozenset({Parameter.SEX, Parameter.SMOKER})
+
 _PARAMETER_ORDER = {p: i for i, p in enumerate(Parameter)}
 _ROLE_ORDER = {r: i for i, r in enumerate(ColumnRole)}
 
@@ -127,7 +133,8 @@ def in_wide_table(key: ObservationKey) -> bool:
 
 def format_value(rv: ResolvedValue) -> str:
     """The resolved value as the dataset prints it: ratios as three-decimal fractions,
-    other numbers as read (no trailing zeros added or lost beyond the float), text as is."""
+    other numbers as read (no trailing zeros added or lost beyond the float), text as
+    is except the ``ONE_LETTER_CASE`` categories."""
     r = rv.resolved
     if r.value_state is not ValueState.VALUE:
         return ""
@@ -135,7 +142,10 @@ def format_value(rv: ResolvedValue) -> str:
         if rv.key.parameter in RATIO_PARAMETERS and rv.key.column_role in VALUE_ROLES:
             return f"{r.parsed_value:.3f}"
         return f"{r.parsed_value:g}"
-    return r.parsed_text or ""
+    text = r.parsed_text or ""
+    if rv.key.parameter in ONE_LETTER_CASE:
+        return text[:1].upper() + text[1:].lower()
+    return text
 
 
 def blank_reason(rv: ResolvedValue) -> str:
