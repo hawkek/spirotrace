@@ -29,6 +29,7 @@ from .events import (
     next_sequence,
     read_events,
     read_sessions,
+    reviewer_as_written,
     sessions_path,
 )
 from .raw import (
@@ -92,6 +93,7 @@ __all__ = [
     "read_sessions",
     "read_stamp",
     "read_text",
+    "reviewer_as_written",
     "sessions_path",
     "stamp_matches",
     "write_bytes",

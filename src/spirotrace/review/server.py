@@ -39,7 +39,7 @@ from spirotrace.config import Settings
 from spirotrace.ingest import render_page
 from spirotrace.ingest.second_ocr import crop_box
 from spirotrace.model import ModelError, ObservationKey, Page
-from spirotrace.resolve import merge_events, resolve_records
+from spirotrace.resolve import apply_event, merge_events, resolve_records
 from spirotrace.rspiro import RspiroBridge
 from spirotrace.store import (
     Event,
@@ -50,6 +50,7 @@ from spirotrace.store import (
     next_sequence,
     now_iso,
     read_events,
+    reviewer_as_written,
 )
 
 from .answers import AnswerError, parse_answer
@@ -108,6 +109,9 @@ class ReviewService:
 
     def __post_init__(self) -> None:
         self._page_rows = {(p.file_hash, p.page): p for p in self.store.pages}
+        self.reviewer = reviewer_as_written(
+            self.project_dir / REVIEW_DIR, self.reviewer
+        )
         self.events = read_events(self.project_dir / REVIEW_DIR)
         merged = merge_events(self.events)
         if merged.count == 0:
@@ -225,6 +229,15 @@ class ReviewService:
                 template_id=key.template_id,
                 template_version=str(obs.template_version),
             )
+            if answer.action != "withdraw":
+                # the events file is append-only: an answer the model refuses must
+                # not reach it, or every later export fails on that row
+                try:
+                    apply_event(obs, event)
+                except ValueError as exc:
+                    raise ReviewError(
+                        "that answer cannot be applied to this cell; nothing saved"
+                    ) from exc
             append_event(review_dir, event)
             with self._lock:
                 self.events.append(event)

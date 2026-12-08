@@ -84,6 +84,9 @@ def _typed(obs: Observation, text: str) -> Observation:
         ReadMethod.MANUAL,
         unit=obs.unit if obs.printed_form is None else None,
     ).observation
+    if obs.marked and built.value_state is ValueState.VALUE:
+        # red print cannot be typed: the report's marking stays with the cell
+        built = replace(built, marked=True)
     return built
 
 
@@ -107,7 +110,15 @@ def apply_event(obs: Observation, event: Event) -> tuple[Observation, str]:
     if action == "struck":
         new = _typed(obs, event.value) if event.value.strip() else obs
         if new.value_state is ValueState.VALUE:
-            new = replace(new, struck=True, read_method=ReadMethod.MANUAL)
+            # a manual value carries no OCR confidence and no second reading
+            new = replace(
+                new,
+                struck=True,
+                read_method=ReadMethod.MANUAL,
+                ocr_confidence=None,
+                second_reading_run=False,
+                second_reading=None,
+            )
         return new, "corrected"
     if action == "not_readable":
         return _manual(obs, obs.raw_text, ValueState.UNREADABLE), "unreadable"

@@ -160,6 +160,21 @@ def new_event_id() -> str:
     return uuid.uuid4().hex
 
 
+def reviewer_as_written(review_dir: Path, reviewer: str) -> str:
+    """``reviewer`` in the case an earlier session wrote it in, if there was one.
+
+    File names ignore case on Windows and the network drive: ``kh`` would append
+    to ``events_KH.csv``, and a file holding two spellings is refused on read.
+    """
+    if not review_dir.is_dir():
+        return reviewer
+    for path in sorted(review_dir.iterdir()):
+        m = EVENT_FILE_RE.match(path.name) or SESSION_FILE_RE.match(path.name)
+        if m is not None and m.group(1).lower() == reviewer.lower():
+            return m.group(1)
+    return reviewer
+
+
 def events_path(review_dir: Path, reviewer: str) -> Path:
     return review_dir / f"events_{reviewer}.csv"
 
