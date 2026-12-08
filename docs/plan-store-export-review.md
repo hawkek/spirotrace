@@ -324,8 +324,16 @@ wide table: they are written to `free_text_CONTAINS_DATA.csv` with the other
 non-dataset text and never reach `share/`.
 
 **Blanking rule.** A cell is blank when the value's status is `unreadable`,
-`excluded`, `reviewer_disagreement` or its `open_severity` is `error`, and when
-the value state is not `value`; the reason goes to `status_long`. A struck value
+`excluded` or `reviewer_disagreement`, when its `open_severity` is `error` and
+no reviewer has confirmed or typed it, and when the value state is not `value`;
+the reason goes to `status_long`. A value a reviewer confirmed or typed
+(status `confirmed` or `corrected`) is written while an error rule still names
+it: a report can break a rule itself (a Best value that is not among the trials
+it prints), and a value checked against the page is what the report printed.
+The error stays open: `open_severity` is `error` in `resolved` (with status
+`confirmed` or `corrected`, which marks these values), the record's `n_open_errors` counts it, the flag stays in
+`flags_resolved`, and the QC report counts these values by rule ("kept on
+confirmation") and the derived values that rest on one. A struck value
 is written (the strikethrough is a column in `values_long`). Ratios are
 written as fractions with three decimals.
 
@@ -360,7 +368,8 @@ charts, no script library. Sections, each a table or a chart with its counts:
    disagreements. In `share/` reviewers are numbered (reviewer 1, 2), never
    named by initials.
 4. Completeness per variable (per wide column): applicable, read, confident
-   (no open error or check), machine-confirmed, corrected, unreadable; the
+   (no open error or check; a value kept on a reviewer's confirmation under an
+   open error is read but not confident), machine-confirmed, corrected, unreadable; the
    "flagged when marked vs not" rates once the image rule sets `marked` on the
    lab layout.
 5. Variable distributions: for every numeric wide column and layout, n, min,
@@ -406,7 +415,8 @@ observation's raw text and parsed value, and the other cells of the same table
 row for context. Items answered by the current reviewer are hidden unless
 "show answered" is ticked; answers by other reviewers are shown on the item.
 "still an error" lists instead every item an error rule still names after the
-answers, answered or not (these are blank in the dataset until settled). The
+answers, answered or not (an answered one is in the dataset with its error on
+record; an unanswered one is blank). The
 other cells of the row can be opened from an item and answered, flagged or not.
 Record-level flags appear as a note on the record's items. Order: core fields
 first, then errors before checks, then by record id, page and position on the

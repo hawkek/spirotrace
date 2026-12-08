@@ -8,7 +8,8 @@ context, the record-level open flags as notes, and the answers already given
 reviewers', which are shown). ``note`` and ``confirm`` flags are never queued.
 
 An answer does not always settle a flag: a cell confirmed as printed can still
-break an error rule, and then stays blank in the dataset. ``open_severity``
+break an error rule; the answer is used in the dataset and the error stays on
+record (an unanswered cell under an error stays blank). ``open_severity``
 says what is still open on an item after the answers, so those cells can be
 listed on their own. The error is often not in the cell that was answered but
 in a neighbour no rule named, so every cell of the row carries its key and the

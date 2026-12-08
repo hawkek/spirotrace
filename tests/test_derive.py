@@ -199,6 +199,21 @@ def test_open_checks_pass_and_are_recorded() -> None:
     assert "check" in d["pattern"].input_open_severities
 
 
+def test_an_open_error_the_reviewer_confirmed_passes_and_is_recorded() -> None:
+    # a z the report prints outside the possible range: an error on a pattern input
+    spec = {**NORMAL, (P.FVC, R.Z): "-25"}
+    k = ObservationKey(HASH, 1, "layout_x", P.FVC, R.Z, 1)
+    assert by_name(derive(spec)[0])["pattern"].value == ""
+    as_read = Event(
+        f"{1:032x}", 1, "2026-11-02T10:01:00+13:00", "KH", "11", k.to_string(), "as_read", ""
+    )  # fmt: skip
+    run_, res = derive(spec, [as_read])
+    d = by_name(run_)
+    assert res.values[k].kept_on_confirmation
+    assert d["pattern"].value == "possible restriction"
+    assert "error" in d["pattern"].input_open_severities
+
+
 # --- BDR ---------------------------------------------------------------------------
 
 POST = {

@@ -284,3 +284,65 @@ def test_typed_value_keeps_the_reports_marking() -> None:
     assert not plain.marked
     starred, _ = apply_event(obs(), ev(1, "typed", "2.98*"))
     assert starred.marked and starred.parsed_value == 2.98
+
+
+# --- a reviewer's confirmation under an open error ---------------------------------
+
+TRIALS = {
+    **CONSISTENT,
+    (P.FVC, R.TRIAL, 1): "2.69",  # Best, printed, but not among the trials printed
+    (P.FVC, R.TRIAL, 2): "2.59",
+    (P.FVC, R.TRIAL, 3): "2.61",
+}
+BEST = key(P.FVC, R.TRIAL, 1)
+
+
+def test_an_open_error_blanks_a_value_nobody_has_answered() -> None:
+    res = resolve_records(store_of(TRIALS), merge_events([]), default_settings())
+    v = res.values[BEST]
+    assert v.open_severity == "error" and v.status == "open_flag"
+    assert not v.usable and not v.kept_on_confirmation
+
+
+@pytest.mark.parametrize(
+    ("action", "value", "status"),
+    [("as_read", "", "confirmed"), ("typed", "2.69", "confirmed"), ("typed", "2.70", "corrected")],
+)  # fmt: skip
+def test_a_value_the_reviewer_confirmed_or_typed_is_used_under_an_open_error(
+    action: str, value: str, status: str
+) -> None:
+    # the report can break a rule itself (a Best value that is not among the
+    # trials it prints); a value checked against the page is what was printed
+    events = [ev(1, action, value, k=BEST)]
+    res = resolve_records(store_of(TRIALS), merge_events(events), default_settings())
+    v = res.values[BEST]
+    assert v.status == status and v.open_severity == "error"
+    assert v.usable and v.kept_on_confirmation
+    # the error itself is not settled: it stays open in the rerun's flags
+    still = [
+        r.flag.rule_id
+        for r in res.flags_resolved
+        if r.change != "cleared" and BEST in r.flag.keys
+    ]
+    assert "consistency.best_among_trials" in still
+
+
+def test_exclusion_and_disagreement_still_blank_under_an_open_error() -> None:
+    s = default_settings()
+    excluded = resolve_records(
+        store_of(TRIALS), merge_events([ev(1, "exclude", k=BEST)]), s
+    ).values[BEST]
+    assert excluded.status == "excluded" and not excluded.usable
+    two = [ev(1, "as_read", k=BEST), ev(2, "typed", "2.60", reviewer="AB", k=BEST)]
+    split = resolve_records(store_of(TRIALS), merge_events(two), s).values[BEST]
+    assert split.status == "reviewer_disagreement" and not split.usable
+    assert not excluded.kept_on_confirmation and not split.kept_on_confirmation
+
+
+def test_confirming_what_cannot_be_read_does_not_make_it_a_value() -> None:
+    spec = {**CONSISTENT, (P.FVC, R.Z): "x"}
+    events = [ev(1, "as_read", k=key(P.FVC, R.Z))]
+    res = resolve_records(store_of(spec), merge_events(events), default_settings())
+    v = res.values[key(P.FVC, R.Z)]
+    assert v.status == "confirmed" and v.open_severity == "error"
+    assert not v.usable and not v.kept_on_confirmation

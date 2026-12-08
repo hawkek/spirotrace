@@ -39,7 +39,11 @@ STATUSES: tuple[str, ...] = (
 UNUSABLE_STATUSES: frozenset[str] = frozenset(
     {"unreadable", "excluded", "reviewer_disagreement"}
 )
-"""Statuses derive and the wide table never use (an open error is the other reason)."""
+"""Statuses derive and the wide table never use (an open error nobody has answered
+is the other reason)."""
+
+REVIEWER_SETTLED: frozenset[str] = frozenset({"confirmed", "corrected"})
+"""Statuses only a reviewer's answer gives: the value was checked against the page."""
 
 _SEVERITY_RANK = {Severity.ERROR: 3, Severity.CHECK: 2, Severity.NOTE: 1}
 
@@ -167,12 +171,23 @@ class ResolvedValue:
 
     @property
     def usable(self) -> bool:
-        """Derive's and the wide table's rule: a value, not unusable, no open error."""
+        """Derive's and the wide table's rule.
+
+        A value, not unusable, and either no open error or a reviewer's answer:
+        a report can break an error rule itself (a Best value that is not among
+        the trials it prints), and a value checked against the page is what the
+        report printed. The error stays open in ``open_severity`` and the flags.
+        """
         return (
             self.resolved.value_state is ValueState.VALUE
             and self.status not in UNUSABLE_STATUSES
-            and self.open_severity != "error"
+            and (self.open_severity != "error" or self.status in REVIEWER_SETTLED)
         )
+
+    @property
+    def kept_on_confirmation(self) -> bool:
+        """Usable only because a reviewer confirmed or typed it; an error is still open."""
+        return self.usable and self.open_severity == "error"
 
     def to_row(self) -> Row:
         o, r = self.observation, self.resolved

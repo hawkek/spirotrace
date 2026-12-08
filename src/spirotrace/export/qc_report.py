@@ -262,7 +262,7 @@ def build_tables(
         c["applicable"] += 1
         if o.value_state is ValueState.VALUE:
             c["read"] += 1
-        if rv.usable and rv.open_severity != "check":
+        if rv.usable and rv.open_severity not in ("error", "check"):
             c["confident"] += 1
         if rv.machine_confirmed_by:
             c["machine_confirmed"] += 1
@@ -392,6 +392,17 @@ def build_tables(
             "n": str(resting),
         }
     )
+    on_error = sum(
+        1 for r in derived.rows if r.value and "error" in r.input_open_severities
+    )
+    rows.append(
+        {
+            "derived": "(any)",
+            "layout": "(all)",
+            "category": "resting on an open error kept on confirmation",
+            "n": str(on_error),
+        }
+    )
     t.derived = (("derived", "layout", "category", "n"), rows)
     flagged_pattern: dict[str, str] = {}
     for f in derived.flags:
@@ -453,6 +464,28 @@ def build_tables(
         {"item": "second OCR", "category": rid, "n": str(n)}
         for rid, n in sorted(so.items())
     ]
+    # values in the dataset on a reviewer's answer while an error rule still names
+    # them: the paper reports how many values rest on a report that disagrees with itself
+    kept = Counter(
+        f.rule_id
+        for f in resolved.check.flags
+        if f.severity is Severity.ERROR
+        for k in f.keys
+        if k in resolved.values and resolved.values[k].kept_on_confirmation
+    )
+    rows += [
+        {"item": "kept on confirmation", "category": rid, "n": str(n)}
+        for rid, n in sorted(kept.items())
+    ]
+    rows.append(
+        {
+            "item": "kept on confirmation",
+            "category": "(values)",
+            "n": str(
+                sum(1 for v in resolved.values.values() if v.kept_on_confirmation)
+            ),
+        }
+    )
     t.reading = (("item", "category", "n"), rows)
 
     if resolved.orphans:
@@ -641,6 +674,6 @@ FIXED_WORDING: str = (
     "answers wall-clock minutes sessions reviewed median per record first shown to last answer "
     "sum of per-answer seconds open disagreements orphan any all resting on an open check "
     "not computed near miss agree disagree pattern vs report_pattern pattern_gli pattern_gli_global observations "
-    "free_text_derived second OCR"
+    "free_text_derived second OCR kept on confirmation error values"
 )
 """The words the summary writer uses; the guard masks every other non-numeric token."""

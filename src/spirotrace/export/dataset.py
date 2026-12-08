@@ -3,7 +3,7 @@ the status file, the free-text file and the workbook.
 
 Every view is generated from ``resolved`` and ``derived`` and never edited. A
 wide cell is blank when the value is not usable (unreadable, excluded, under
-reviewer disagreement, or carrying an open error), or when the cell holds no
+reviewer disagreement, or carrying an open error no reviewer has answered), or when the cell holds no
 value (empty, dash, not on the page); the reason goes to the status file.
 Parameters marked as free text or as site identifiers never enter the wide
 table: they go to the free-text file only.
@@ -152,7 +152,7 @@ def blank_reason(rv: ResolvedValue) -> str:
     """Why a wide cell is blank, or ``""`` when it is not."""
     if rv.status in ("unreadable", "excluded", "reviewer_disagreement"):
         return rv.status
-    if rv.open_severity == "error":
+    if rv.open_severity == "error" and not rv.kept_on_confirmation:
         return "open error"
     if rv.resolved.value_state is not ValueState.VALUE:
         return rv.resolved.value_state.value
