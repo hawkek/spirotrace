@@ -7,6 +7,13 @@ context, the record-level open flags as notes, and the answers already given
 (this reviewer's, which hides the item unless asked for, and the other
 reviewers', which are shown). ``note`` and ``confirm`` flags are never queued.
 
+An answer does not always settle a flag: a cell confirmed as printed can still
+break an error rule, and then stays blank in the dataset. ``open_severity``
+says what is still open on an item after the answers, so those cells can be
+listed on their own. The error is often not in the cell that was answered but
+in a neighbour no rule named, so every cell of the row carries its key and the
+page can open it: ``also`` asks ``build_queue`` for such a cell.
+
 Order: core fields first, then errors before checks, then record, page and
 position on the page. The core-field list is the study's, declared by the
 reader module as ``CORE_FIELDS`` (pairs of parameter and column role); the
@@ -148,6 +155,7 @@ class QueueItem:
     bbox: tuple[float, float, float, float] | None
     kind: str
     template_version: int = 1
+    open_severity: str = ""
     answered: bool = field(init=False)
 
     def __post_init__(self) -> None:
@@ -202,20 +210,35 @@ class QueueItem:
             "mine": self.mine,
             "others": self.others,
             "answered": self.answered,
+            "open_severity": self.open_severity,
             "has_image": self.bbox is not None,
         }
 
 
-def _row_context(rec: ReadRecord, key: ObservationKey) -> list[dict[str, str]]:
-    """The other cells printed on the same table row (same parameter and position)."""
+def _row_context(
+    rec: ReadRecord, key: ObservationKey, merged: MergedEvents, reviewer: str
+) -> list[dict[str, str]]:
+    """The other cells printed on the same table row (same parameter and position).
+
+    Each carries its key, so the page can open it, and this reviewer's answer
+    to it if there is one: the raw text alone would still show a misreading
+    the reviewer has already corrected.
+    """
     out = []
     for k, o in rec.observations.items():
         if k == key or k.page != key.page or k.parameter is not key.parameter:
             continue
         if k.display_position != key.display_position:
             continue
+        mine = merged.latest.get(k.to_string(), {}).get(reviewer)
         out.append(
-            {"role": k.column_role.value, "raw": o.raw_text, "value": shown_value(o)}
+            {
+                "role": k.column_role.value,
+                "raw": o.raw_text,
+                "value": shown_value(o),
+                "key": k.to_string(),
+                "answer": "" if mine is None else (mine.value or mine.action),
+            }
         )
     return out
 
@@ -228,9 +251,15 @@ def build_queue(
     core_fields: Iterable[CoreField] = (),
     *,
     core_only: bool = False,
+    also: Iterable[ObservationKey] = (),
 ) -> list[QueueItem]:
-    """The queue in order; ``open_flags`` holds each record's open flags by record id."""
+    """The queue in order; ``open_flags`` holds each record's open flags by record id.
+
+    ``also`` lists cells to include although no flag names them and the
+    reviewer has not answered them (a cell opened from another item's row).
+    """
     core = frozenset(core_fields)
+    wanted = frozenset(also)
     items: list[QueueItem] = []
     for rec in store.records:
         flags = list(open_flags.get(rec.record_id, ()))
@@ -245,13 +274,17 @@ def build_queue(
                 continue
             for k in f.keys:
                 by_key.setdefault(k, []).append(f)
+        still_open = {
+            k: "error" if any(f.severity is Severity.ERROR for f in fs) else "check"
+            for k, fs in by_key.items()
+        }
         # a cell this reviewer answered stays listed (hidden by default) so the
         # answer can be seen and withdrawn after its flag cleared; it then shows
         # the raw run's flags, which the answer settled
         for key in rec.observations:
             if key in by_key:
                 continue
-            if reviewer in merged.latest.get(key.to_string(), {}):
+            if key in wanted or reviewer in merged.latest.get(key.to_string(), {}):
                 by_key[key] = [
                     f
                     for f in store.flags
@@ -293,7 +326,7 @@ def build_queue(
                         for f in key_flags
                     ],
                     suggestion=suggestion,
-                    row=_row_context(rec, key),
+                    row=_row_context(rec, key, merged, reviewer),
                     record_notes=notes,
                     core=is_core,
                     mine=None if mine is None else _event_json(mine),
@@ -305,6 +338,7 @@ def build_queue(
                     bbox=obs.bbox,
                     kind=kind_of(key.parameter).value,
                     template_version=obs.template_version,
+                    open_severity=still_open.get(key, ""),
                 )
             )
     items.sort(key=QueueItem.sort_key)

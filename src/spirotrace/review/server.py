@@ -144,14 +144,45 @@ class ReviewService:
                 core_only=self.core_only,
             )
 
-    def items(self, *, show_answered: bool = False) -> list[dict[str, Any]]:
+    def items(
+        self, *, show_answered: bool = False, still_error: bool = False
+    ) -> list[dict[str, Any]]:
+        """The queue as JSON: unanswered items, all items, or the still-an-error list.
+
+        ``still_error`` lists every cell an error rule still names after the
+        answers, answered or not: these stay blank in the dataset.
+        """
+        if still_error:
+            return [it.to_json() for it in self.queue() if it.open_severity == "error"]
         return [it.to_json() for it in self.queue() if show_answered or not it.answered]
+
+    def item(self, record_id: str, key_string: str) -> dict[str, Any]:
+        """One cell of a record as a queue item, whether or not anything flags it.
+
+        A confirmed value can still break an error rule because a neighbour on
+        its row was misread without any rule noticing; the page opens that
+        neighbour through here and the reviewer corrects it like any item.
+        """
+        _rec, key = self._lookup(record_id, key_string)
+        with self._lock:
+            q = build_queue(
+                self.store,
+                self.open_flags,
+                merge_events(self.events),
+                self.reviewer,
+                self.core_fields,
+                also=[key],
+            )
+        return next(
+            it.to_json() for it in q if it.record_id == record_id and it.key == key
+        )
 
     def counts(self) -> dict[str, int]:
         q = self.queue()
         return {
             "items": len(q),
             "open": sum(1 for it in q if not it.answered),
+            "still_error": sum(1 for it in q if it.open_severity == "error"),
             "core": sum(1 for it in q if it.core),
             "records": len({it.record_id for it in q}),
             "answers": self.answers,
@@ -423,10 +454,14 @@ def _handler_for(service: ReviewService, stop: Callable[[], None]) -> type:
                         HTTPStatus.OK,
                         {
                             "items": service.items(
-                                show_answered=q.get("answered") == "1"
+                                show_answered=q.get("answered") == "1",
+                                still_error=q.get("still") == "1",
                             )
                         },
                     )
+                elif route == "/item":
+                    one = service.item(q.get("record", ""), q.get("key", ""))
+                    self._json(HTTPStatus.OK, {"item": one})
                 elif route == "/status":
                     self._json(HTTPStatus.OK, service.status())
                 elif route in ("/snippet", "/page"):

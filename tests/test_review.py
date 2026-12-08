@@ -175,6 +175,23 @@ def test_own_answers_mark_the_item_and_others_are_shown() -> None:
     assert not other.answered and other.mine is None
 
 
+def test_an_item_says_whether_a_rule_still_fires_on_it() -> None:
+    store = store_of()
+    bad = key(P.FVC, R.Z)
+    merged = merge_events([ev(1, "as_read", k=bad)])
+    # the answer did not settle the error: the rerun still names the cell
+    still = build_queue(store, raw_open_flags(store), merged, "KH")
+    item = next(it for it in still if it.key == bad)
+    assert item.answered and item.open_severity == "error"
+    assert item.to_json()["open_severity"] == "error"
+    assert {it.open_severity for it in still if it.key != bad} == {"check"}
+    # the answer settled it: the item is kept for the reviewer, with the raw
+    # run's flags to read, but nothing is open on it
+    settled = build_queue(store, {}, merged, "KH")
+    assert [it.key for it in settled] == [bad]
+    assert settled[0].flags and settled[0].open_severity == ""
+
+
 def test_record_level_flags_are_notes_on_the_items() -> None:
     rec = cells(SPEC)
     rec.note(cond.PARSER_CRASHED, "tables")
@@ -281,6 +298,60 @@ def test_withdraw_reopens_the_item(tmp_path: Path) -> None:
     assert [e.action for e in read_events(folder / "review")] == ["typed", "withdraw"]
 
 
+def test_values_still_an_error_after_an_answer_are_their_own_list(
+    tmp_path: Path,
+) -> None:
+    folder, store = ran_project(tmp_path)
+    svc = ReviewService(folder, load_settings(folder), store, "KH")
+    first, second = svc.queue()
+    assert svc.counts()["still_error"] == 2
+    # confirming an unreadable cell as read leaves its error open: answered, so
+    # hidden from the queue, yet still blank in the dataset
+    svc.answer({"record_id": "12", "key": second.key_string, "answer": "="})
+    assert svc.counts()["open"] == 1 and svc.counts()["still_error"] == 2
+    listed = svc.items(still_error=True)
+    assert [(i["record_id"], i["answered"]) for i in listed] == [
+        ("11", False),
+        ("12", True),
+    ]
+    # a value that settles the error takes the cell off the list
+    svc.answer({"record_id": "11", "key": first.key_string, "answer": "-0.3"})
+    assert [i["record_id"] for i in svc.items(still_error=True)] == ["12"]
+    assert svc.counts()["still_error"] == 1
+    svc.answer({"record_id": "12", "key": second.key_string, "answer": "-0.4"})
+    assert svc.items(still_error=True) == [] and svc.counts()["still_error"] == 0
+
+
+def test_an_unflagged_cell_on_the_row_can_be_opened_and_corrected(
+    tmp_path: Path,
+) -> None:
+    folder, store = ran_project(tmp_path)
+    svc = ReviewService(folder, load_settings(folder), store, "KH")
+    flagged = svc.queue()[0]
+    # the row context names each neighbour's key so the page can open it
+    neighbour = flagged.to_json()["row"][0]
+    assert neighbour["key"] != flagged.key_string
+    assert neighbour["key"] not in {it.key_string for it in svc.queue()}
+    opened = svc.item(flagged.record_id, neighbour["key"])
+    assert opened["key"] == neighbour["key"] and opened["flags"] == []
+    assert opened["open_severity"] == "" and not opened["answered"]
+    assert any(c["key"] == flagged.key_string for c in opened["row"])
+    with pytest.raises(ReviewError, match="unknown"):
+        svc.item("99", neighbour["key"])
+    # opening it adds nothing to the queue; correcting it does, as an answered item
+    assert len(svc.queue()) == 2
+    out = svc.answer(
+        {"record_id": flagged.record_id, "key": neighbour["key"], "answer": "3.71"}
+    )
+    assert out["ok"] and out["action"] == "typed"
+    answered = [it for it in svc.queue() if it.answered]
+    assert [it.key_string for it in answered] == [neighbour["key"]]
+    assert read_events(folder / "review")[0].open_rules == ""
+    # the row now shows the correction beside what was read
+    row = svc.item(flagged.record_id, flagged.key_string)["row"]
+    assert [c["answer"] for c in row if c["key"] == neighbour["key"]] == ["3.71"]
+
+
 def test_snippet_and_page_are_png_with_the_cell_boxed(tmp_path: Path) -> None:
     folder, store = ran_project(tmp_path)
     svc = ReviewService(folder, load_settings(folder), store, "KH")
@@ -355,10 +426,15 @@ def test_server_serves_page_items_images_and_answers(served) -> None:
     with c.get("/") as r:
         html = r.read().decode("utf-8")
     assert "spirotrace review" in html and "/answer" in html
+    assert 'id="stillError"' in html and "/items?still=1" in html
     items = c.json("/items")["items"]
     assert len(items) == 2 and items[0]["record_id"] == "11"
     status = c.json("/status")
     assert status["reviewer"] == "KH" and status["open"] == 2
+    assert status["still_error"] == 2 and len(c.json("/items?still=1")["items"]) == 2
+    beside = items[0]["row"][0]["key"]
+    one = c.json(f"/item?record={items[0]['record_id']}&key={beside}")["item"]
+    assert one["key"] == beside and one["flags"] == []
     with c.get(f"/snippet?record={items[0]['record_id']}&key={items[0]['key']}") as r:
         assert r.headers["Content-Type"] == "image/png" and r.read()[:4] == b"\x89PNG"
     with c.get(f"/page?record={items[0]['record_id']}&key={items[0]['key']}") as r:
@@ -376,6 +452,7 @@ def test_server_serves_page_items_images_and_answers(served) -> None:
     assert code == 200 and out["ok"] and out["open"] == 1
     assert len(c.json("/items")["items"]) == 1
     assert len(c.json("/items?answered=1")["items"]) == 2
+    assert [i["record_id"] for i in c.json("/items?still=1")["items"]] == ["12"]
     code, out = c.post(
         "/answer", {"record_id": "12", "key": items[1]["key"], "answer": "abc"}
     )
