@@ -261,6 +261,7 @@ and `status` (`computed`, `not computed: <reason>`, or
 | `grade_fev1`, `grade_fvc` | the harmonised grade | session-quality line first, else the technical comments; a note when they differ |
 | `gli_<param>_<phase>_z`, `_lln`, `_pred`, `_pctpred` | recalculated reference values | new to the port: FEV1, FVC and FEV1/FVC pre and post, and TLCO, KCO and VA on the lab layout, from the resolved value, age, height, sex and ethnic group through the one rspiro bridge under `reference.equations`; point values (the bridge gains a point mode beside its interval mode). Blank with status `not computed: rspiro absent` without Rscript |
 | `pattern_gli` | as `pattern` | the same flowchart function on the recalculated `gli_*_z` values (`basis` is always `z`), so the QC report can count agreement with `pattern`; blank with status `not computed: rspiro absent` without Rscript |
+| `gli_global_<param>_<phase>_z`, `_lln`, `_pred`, `_pctpred`, `pattern_gli_global` | as the `gli_*` set | added 8 December 2026: the same quantities under GLI global (race-neutral, 2022) for FEV1, FVC and FEV1/FVC pre and post, from the resolved value, age, height and sex with no ethnic group, so every participant is on one footing whatever ethnic setting the report was run under; computed also when the reference text names no GLI-2012 group. The printed values and the `gli_*` set are unchanged |
 
 The pattern, PRISm and severity rest on the printed, resolved z and LLN, as
 the old script did (G2 answer 5; departure 12.4), not on the recalculated

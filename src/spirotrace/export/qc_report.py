@@ -370,6 +370,7 @@ def build_tables(
         "bdr_positive_2022",
         "report_pattern",
         "pattern_gli",
+        "pattern_gli_global",
     ):
         c = Counter(
             (layout_of.get(r.record_id, "?"), r.value or "(not computed)")
@@ -639,7 +640,7 @@ FIXED_WORDING: str = (
     "settings hash code version tesseract rspiro absent not used none events reviewers reviewer "
     "answers wall-clock minutes sessions reviewed median per record first shown to last answer "
     "sum of per-answer seconds open disagreements orphan any all resting on an open check "
-    "not computed near miss agree disagree pattern vs report_pattern pattern_gli observations "
+    "not computed near miss agree disagree pattern vs report_pattern pattern_gli pattern_gli_global observations "
     "free_text_derived second OCR"
 )
 """The words the summary writer uses; the guard masks every other non-numeric token."""

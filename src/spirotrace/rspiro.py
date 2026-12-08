@@ -8,7 +8,8 @@ report's rounding, and over the printed value's rounding interval, so the
 result is a range the printed value must fall inside.
 
 Equations: GLI-2012 spirometry (FEV1, FVC, FEV1/FVC, with the ethnic group),
-GLI global 2022 (race-neutral, to identify a second z column), and GLI 2017
+GLI global 2022 (race-neutral: predicted, LLN and z for the dataset's
+``gli_global_*`` columns, and to identify a second z column), and GLI 2017
 diffusing capacity (TLCO, KCO, VA). Static lung volumes are not recalculated
 (rspiro 0.5 has no GLI 2021 equations; decided 22 Oct 2026).
 """
@@ -56,6 +57,10 @@ RANGE_COLUMNS: tuple[str, ...] = (
     "z_max",
     "zgl_min",
     "zgl_max",
+    "predgl_min",
+    "predgl_max",
+    "llngl_min",
+    "llngl_max",
     *[f"zeth{e}_{m}" for e in range(1, 6) for m in ("min", "max")],
 )
 
@@ -70,9 +75,11 @@ class GliSubject:
 
     ``values`` maps a parameter name (``FEV1``, ``FVC``, ``FEV1FVC`` as a
     fraction, ``TLCO``, ``KCO``, ``VA``) to the printed value and half of its
-    last printed digit. ``alt`` asks for every GLI-2012 ethnic group and GLI
-    global too (to identify a second z column). ``si`` says the diffusion
-    values are in SI units.
+    last printed digit. ``alt`` asks for every GLI-2012 ethnic group too (to
+    identify a second z column). ``si`` says the diffusion values are in SI
+    units. ``ethnicity`` 0 means the report names no GLI-2012 group: the
+    GLI-2012 fields then come back empty and only the race-neutral GLI global
+    ones are computed.
     """
 
     id: str
@@ -90,7 +97,7 @@ class GliSubject:
         r: dict[str, str] = {
             "id": self.id,
             "sex": str(self.sex),
-            "eth": str(self.ethnicity),
+            "eth": str(self.ethnicity) if self.ethnicity else "",
             "age_lo": repr(self.age_lo),
             "age_hi": repr(self.age_hi),
             "ht_lo": repr(self.height_lo_cm),
@@ -119,6 +126,11 @@ class GliRange:
     zgl_max: float | None = None
     zeth: tuple[tuple[float, float] | None, ...] = (None,) * 5
     """GLI-2012 z range for each of the five ethnic groups (index 0 is group 1)."""
+    predgl_min: float | None = None
+    predgl_max: float | None = None
+    llngl_min: float | None = None
+    llngl_max: float | None = None
+    """GLI global predicted value and lower limit (spirometry only)."""
 
     @property
     def has_z(self) -> bool:
@@ -144,6 +156,10 @@ class GliRange:
             f("zgl_min"),
             f("zgl_max"),
             tuple(zeth),
+            predgl_min=f("predgl_min"),
+            predgl_max=f("predgl_max"),
+            llngl_min=f("llngl_min"),
+            llngl_max=f("llngl_max"),
         )
 
 
