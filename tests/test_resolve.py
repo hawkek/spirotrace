@@ -244,3 +244,43 @@ def test_resolved_row_round_trip_columns() -> None:
     row = res.values[key()].to_row()
     assert row["status"] == "excluded" and row["resolved_value"] == "3.05"
     assert set(row) == set(type(res.values[key()]).COLUMNS)
+
+
+# --- answers on cells that carry a second reading, an OCR confidence or a marking -----
+
+
+def test_struck_alone_on_a_cell_with_a_second_reading_or_ocr_confidence() -> None:
+    """A manual value may not carry the second reading or the OCR confidence;
+    before 8 Dec 2026 the bare ``struck`` kept both and the model refused it,
+    after the event was already in the file."""
+    from dataclasses import replace
+
+    box = (0.5, 0.5, 0.55, 0.52)
+    second = replace(obs(), bbox=box, second_reading_run=True, second_reading="3.05")
+    new, st = apply_event(second, ev(1, "struck", ""))
+    assert new.struck and new.parsed_value == 3.05 and st == "corrected"
+    assert new.read_method is ReadMethod.MANUAL
+    assert not new.second_reading_run and new.second_reading is None
+
+    ocr = replace(obs(), read_method=ReadMethod.OCR, ocr_confidence=81.0)
+    new, _ = apply_event(ocr, ev(1, "struck", ""))
+    assert new.struck and new.parsed_value == 3.05 and new.ocr_confidence is None
+
+
+def test_typed_value_keeps_the_reports_marking() -> None:
+    """Red print cannot be typed: a typed number on a cell the image stage marked
+    stays marked. An asterisk typed on an unmarked cell marks it."""
+    from dataclasses import replace
+
+    red = replace(obs(), marked=True)
+    same, st = apply_event(red, ev(1, "typed", "3.05"))
+    assert same.marked and st == "confirmed"
+    other, st = apply_event(red, ev(1, "typed", "2.98"))
+    assert other.marked and other.parsed_value == 2.98 and st == "corrected"
+    struck, _ = apply_event(red, ev(1, "struck", "2.98"))
+    assert struck.marked and struck.struck
+
+    plain, _ = apply_event(obs(), ev(1, "typed", "2.98"))
+    assert not plain.marked
+    starred, _ = apply_event(obs(), ev(1, "typed", "2.98*"))
+    assert starred.marked and starred.parsed_value == 2.98

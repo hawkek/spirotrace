@@ -440,3 +440,50 @@ def test_cli_review_runs_headless_and_refuses_without_a_store(
     assert "session ended: 0 answers" in out
     assert "11" not in out.replace("127.0.0.1", "").replace("spirotrace 0", "")
     assert len(read_sessions(folder / "review")) == 1
+
+
+def test_an_answer_that_cannot_be_applied_is_refused_before_it_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The events file is append-only: an answer the model refuses must never
+    reach it, or every later export fails on that row."""
+    from spirotrace.model import ModelError
+    from spirotrace.review import server as server_mod
+
+    folder, store = ran_project(tmp_path)
+    svc = ReviewService(folder, load_settings(folder), store, "KH")
+    it = svc.queue()[0]
+
+    def refuse(obs, event):
+        raise ModelError("not allowed on a manual value")
+
+    monkeypatch.setattr(server_mod, "apply_event", refuse)
+    with pytest.raises(ReviewError, match="cannot be applied"):
+        svc.answer({"record_id": it.record_id, "key": it.key_string, "answer": "2.5"})
+    assert read_events(folder / "review") == [] and svc.answers == 0
+    assert svc.counts()["open"] == 2
+
+
+def test_reviewer_initials_keep_the_case_they_were_first_written_in(
+    tmp_path: Path,
+) -> None:
+    """Windows file names ignore case: ``kh`` would append to ``events_KH.csv``
+    and the next read would refuse the file as holding another reviewer's rows."""
+    folder, store = ran_project(tmp_path)
+    svc = ReviewService(folder, load_settings(folder), store, "KH")
+    it = svc.queue()[0]
+    svc.answer({"record_id": it.record_id, "key": it.key_string, "answer": "-0.3"})
+    svc.close()
+
+    again = ReviewService(folder, load_settings(folder), store, "kh")
+    assert again.reviewer == "KH"
+    it2 = next(i for i in again.queue() if not i.answered)
+    again.answer({"record_id": it2.record_id, "key": it2.key_string, "answer": "na"})
+    again.close()
+    events = read_events(folder / "review")
+    assert [e.reviewer for e in events] == ["KH", "KH"]
+    assert sorted(p.name for p in (folder / "review").iterdir()) == [
+        "events_KH.csv",
+        "sessions_KH.csv",
+    ]
+    assert {r["reviewer"] for r in read_sessions(folder / "review")} == {"KH"}
