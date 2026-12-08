@@ -32,6 +32,7 @@ from spirotrace.checks import Flag, Severity
 from spirotrace.checks.rules_gli import DIFFUSION, GLI_PARAM
 from spirotrace.config import Settings
 from spirotrace.model import (
+    TRIAL_ROLES,
     ColumnRole,
     Observation,
     ObservationKey,
@@ -218,28 +219,45 @@ class QueueItem:
 def _row_context(
     rec: ReadRecord, key: ObservationKey, merged: MergedEvents, reviewer: str
 ) -> list[dict[str, str]]:
-    """The other cells printed on the same table row (same parameter and position).
+    """The other cells printed on the same table row.
 
-    Each carries its key, so the page can open it, and this reviewer's answer
-    to it if there is one: the raw text alone would still show a misreading
-    the reviewer has already corrected.
+    A summary row is one parameter across its columns (the roles at the cell's
+    display position). A trial row is one parameter across the Best column and
+    the trial columns, which are display positions of one role: "best not among
+    the trials" names only the Best cell while the misread value is usually a
+    trial, so a trial cell's row is every position of its role (with the other
+    trial table's cell at its own position, pre beside post, and without the
+    summary columns, which are another table).
+
+    Each cell carries its key, so the page can open it, and this reviewer's
+    answer to it if there is one: the raw text alone would still show a
+    misreading the reviewer has already corrected.
     """
     out = []
     for k, o in rec.observations.items():
         if k == key or k.page != key.page or k.parameter is not key.parameter:
             continue
-        if k.display_position != key.display_position:
+        same_position = k.display_position == key.display_position
+        if key.column_role in TRIAL_ROLES:
+            if k.column_role not in TRIAL_ROLES:
+                continue
+            if not (same_position or k.column_role is key.column_role):
+                continue
+        elif not same_position:
             continue
         mine = merged.latest.get(k.to_string(), {}).get(reviewer)
         out.append(
             {
                 "role": k.column_role.value,
+                "position": str(k.display_position),
                 "raw": o.raw_text,
                 "value": shown_value(o),
                 "key": k.to_string(),
                 "answer": "" if mine is None else (mine.value or mine.action),
             }
         )
+    # the trial row in printed order first, then the other columns
+    out.sort(key=lambda c: (c["role"] != key.column_role.value, int(c["position"])))
     return out
 
 

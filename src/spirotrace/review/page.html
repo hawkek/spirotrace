@@ -177,8 +177,19 @@
       '<span class="note">suggested: </span><strong>' + esc(it.suggestion) + '</strong><button class="suggest" id="useSuggestion" title="Alt+S">use</button>' : "";
     if (it.suggestion) { $("useSuggestion").onclick = function () { $("answer").value = it.suggestion; $("answer").focus(); }; }
     var row = it.row.slice();
-    row.unshift({ role: it.role, raw: it.raw_text, value: it.value, this_: true });
-    $("row").innerHTML = "<tr>" + row.map(function (c) { return "<th>" + esc(c.role) + "</th>"; }).join("") + "</tr>" +
+    row.unshift({ role: it.role, position: String(it.position), raw: it.raw_text, value: it.value, this_: true });
+    // a trial row is the Best column and the trial columns: keep the printed order
+    var sameRole = row.filter(function (c) { return c.role === it.role; });
+    var several = sameRole.length > 1;
+    if (several) {
+      sameRole.sort(function (a, b) { return Number(a.position) - Number(b.position); });
+      row = sameRole.concat(row.filter(function (c) { return c.role !== it.role; }));
+    }
+    var heading = function (c) {
+      if (!several || c.role !== it.role) { return c.role; }
+      return c.position === "1" ? c.role + " 1 (best)" : c.role + " " + c.position;
+    };
+    $("row").innerHTML = "<tr>" + row.map(function (c) { return "<th>" + esc(heading(c)) + "</th>"; }).join("") + "</tr>" +
       "<tr>" + row.map(function (c) {
         return c.this_ ? '<td class="this">' + esc(c.raw) + "</td>" :
           '<td class="open" data-key="' + esc(c.key) + '" title="open this value to check or correct it">' + esc(c.raw) +

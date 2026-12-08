@@ -192,6 +192,48 @@ def test_an_item_says_whether_a_rule_still_fires_on_it() -> None:
     assert settled[0].flags and settled[0].open_severity == ""
 
 
+def test_a_trial_item_shows_every_trial_of_its_printed_row() -> None:
+    # "best not among the trials" names only the Best cell, and the misread value
+    # is usually one of the trials: they are the same printed row (one parameter,
+    # the Best column and the trial columns), so the item must show them all
+    spec = {
+        **SPEC,
+        (P.FVC, R.TRIAL, 1): "2.69",
+        (P.FVC, R.TRIAL, 2): "2.59",
+        (P.FVC, R.TRIAL, 3): "2.61",
+        (P.FVC, R.TRIAL, 4): "2.50",
+        (P.FEV1, R.TRIAL, 2): "2.10",
+    }
+    store = store_of(spec)
+    q = build_queue(store, raw_open_flags(store), merge_events([]), "KH")
+    best = next(it for it in q if it.key == key(P.FVC, R.TRIAL, 1))
+    assert "consistency.best_among_trials" in [f["rule_id"] for f in best.flags]
+    row = best.to_json()["row"]
+    assert [(c["role"], c["position"], c["raw"]) for c in row] == [
+        ("trial", "2", "2.59"),
+        ("trial", "3", "2.61"),
+        ("trial", "4", "2.50"),
+    ]
+    assert row[0]["key"] == key(P.FVC, R.TRIAL, 2).to_string()
+    # none of the trials is flagged, yet each can be opened from the row
+    assert key(P.FVC, R.TRIAL, 3) not in {it.key for it in q}
+    opened = build_queue(
+        store,
+        raw_open_flags(store),
+        merge_events([]),
+        "KH",
+        also=[key(P.FVC, R.TRIAL, 3)],
+    )
+    third = next(it for it in opened if it.key == key(P.FVC, R.TRIAL, 3))
+    assert [c["position"] for c in third.row] == ["1", "2", "4"]
+    # a summary cell keeps its own row: the other columns at its position only
+    z = next(it for it in q if it.key == key(P.FVC, R.Z))
+    assert {(c["role"], c["position"]) for c in z.row} == {
+        ("pre", "1"),
+        ("trial", "1"),
+    }
+
+
 def test_record_level_flags_are_notes_on_the_items() -> None:
     rec = cells(SPEC)
     rec.note(cond.PARSER_CRASHED, "tables")
