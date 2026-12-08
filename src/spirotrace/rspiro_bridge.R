@@ -5,7 +5,9 @@
 #   Usage: Rscript rspiro_bridge.R gli_input.csv gli_output.csv
 #   Exit status: 0 ok, 2 rspiro not installed, 3 self-test failed (nothing written).
 # Spirometry: GLI-2012 (zscore_GLI, with the ethnic group) and GLI global 2022
-# (zscore_GLIgl). Diffusing capacity: GLI 2017 (zscore_GLIdiff; height in metres).
+# (pred_GLIgl, LLN_GLIgl, zscore_GLIgl; no ethnic group). A row with a blank
+# ethnic group gets the GLI global columns only.
+# Diffusing capacity: GLI 2017 (zscore_GLIdiff; height in metres).
 
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) < 2) stop("usage: Rscript rspiro_bridge.R gli_input.csv gli_output.csv")
@@ -35,6 +37,14 @@ z_gl <- function(age, ht, sex, p, y) {
   a <- list(age = age, height = ht, gender = sex)
   a[[p]] <- y
   safe(num(do.call(zscore_GLIgl, a)))
+}
+pred_gl <- function(age, ht, sex, p) {
+  if (!has_gl) return(NA_real_)
+  safe(num(pred_GLIgl(age, ht, gender = sex, param = p)))
+}
+lln_gl <- function(age, ht, sex, p) {
+  if (!has_gl) return(NA_real_)
+  safe(num(LLN_GLIgl(age, ht, gender = sex, param = p)))
 }
 has_diff <- exists("zscore_GLIdiff", where = asNamespace("rspiro"), mode = "function")
 pred_d <- function(age, ht, sex, p, si) {
@@ -88,12 +98,14 @@ for (i in seq_len(nrow(inp))) {
     if (is.na(y) && p %in% diff_params) next
     hy <- suppressWarnings(as.numeric(r[[paste0(p, "_h")]]))
     if (length(hy) == 0 || is.na(hy)) hy <- 0
-    pr <- l <- z <- zg <- c()
+    pr <- l <- z <- zg <- pg <- lg <- c()
     ze <- lapply(1:5, function(e) c())
     for (age in ages) for (h in hts) {
       if (p %in% spiro_params) {
         pr <- c(pr, pred_s(age, h, r$sex, r$eth, p))
         l <- c(l, lln_s(age, h, r$sex, r$eth, p))
+        pg <- c(pg, pred_gl(age, h, r$sex, p))
+        lg <- c(lg, lln_gl(age, h, r$sex, p))
         if (!is.na(y)) {
           z <- c(z, z_s(age, h, r$sex, r$eth, p, y - hy), z_s(age, h, r$sex, r$eth, p, y + hy))
           zg <- c(zg, z_gl(age, h, r$sex, p, y - hy), z_gl(age, h, r$sex, p, y + hy))
@@ -108,7 +120,8 @@ for (i in seq_len(nrow(inp))) {
     }
     row <- data.frame(id = r$id, param = p, pred_min = mn(pr), pred_max = mx(pr),
                       lln_min = mn(l), lln_max = mx(l), z_min = mn(z), z_max = mx(z),
-                      zgl_min = mn(zg), zgl_max = mx(zg), stringsAsFactors = FALSE)
+                      zgl_min = mn(zg), zgl_max = mx(zg), predgl_min = mn(pg), predgl_max = mx(pg),
+                      llngl_min = mn(lg), llngl_max = mx(lg), stringsAsFactors = FALSE)
     for (e in 1:5) {
       row[[paste0("zeth", e, "_min")]] <- mn(ze[[e]])
       row[[paste0("zeth", e, "_max")]] <- mx(ze[[e]])
@@ -117,7 +130,8 @@ for (i in seq_len(nrow(inp))) {
   }
 }
 cols <- c("id", "param", "pred_min", "pred_max", "lln_min", "lln_max", "z_min", "z_max",
-          "zgl_min", "zgl_max", paste0("zeth", rep(1:5, each = 2), c("_min", "_max")))
+          "zgl_min", "zgl_max", "predgl_min", "predgl_max", "llngl_min", "llngl_max",
+          paste0("zeth", rep(1:5, each = 2), c("_min", "_max")))
 res <- if (length(out)) do.call(rbind, out) else
   as.data.frame(setNames(replicate(length(cols), character(0), simplify = FALSE), cols))
 write.csv(res, args[2], row.names = FALSE, fileEncoding = "UTF-8")

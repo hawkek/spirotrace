@@ -73,8 +73,16 @@ class GliInputs:
     skipped: str = ""
 
 
-def demographics(ctx: RecordContext) -> tuple[Demographics | None, str]:
-    """The record's GLI inputs, or (None, reason)."""
+def demographics(
+    ctx: RecordContext, *, group_required: bool = True
+) -> tuple[Demographics | None, str]:
+    """The record's GLI inputs, or (None, reason).
+
+    ``group_required=False`` is for the race-neutral GLI global equations, which
+    take sex, age and height only: a reference text that names no GLI-2012
+    ethnic group, or other equations, is then no obstacle and the ethnicity
+    comes back as 0 (no group).
+    """
     sex_text = (ctx.text(P.SEX, R.MEASURED) or "").strip().lower()
     sex = 2 if sex_text.startswith("f") else (1 if sex_text.startswith("m") else None)
     age, ht = (
@@ -82,7 +90,8 @@ def demographics(ctx: RecordContext) -> tuple[Demographics | None, str]:
         ctx.usable_unflagged(P.HEIGHT, R.MEASURED),
     )
     ref = ctx.text(P.REFERENCE_SPIROMETRY, R.MEASURED) or ""
-    if OTHER_EQUATIONS.search(ref) and "2012" not in ref:
+    not_2012 = bool(OTHER_EQUATIONS.search(ref)) and "2012" not in ref
+    if not_2012 and group_required:
         # a layout whose label carries the equation stores only the group (e.g.
         # "Caucasian"); only a text naming other equations or another year skips
         return None, "reference equations are not GLI 2012"
@@ -90,6 +99,8 @@ def demographics(ctx: RecordContext) -> tuple[Demographics | None, str]:
         (code for pat, code in ETHNIC_PATTERNS if re.search(pat, ref, re.IGNORECASE)),
         None,
     )
+    if not group_required and (eth is None or not_2012):
+        eth = 0
     missing = [
         name
         for name, x in (

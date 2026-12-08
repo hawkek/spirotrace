@@ -163,6 +163,9 @@ DERIVED_DESCRIPTIONS: dict[str, str] = {
     "grade_fev1": "harmonised quality grade of FEV1",
     "grade_fvc": "harmonised quality grade of FVC",
     "pattern_gli": "the same flowchart applied to the recalculated GLI z-scores",
+    "pattern_gli_global": (
+        "the same flowchart applied to the GLI global (race-neutral, 2022) z-scores"
+    ),
 }
 
 
@@ -174,7 +177,15 @@ def _gli_description(name: str) -> str:
         "pred": "recalculated GLI predicted value",
         "pctpred": "recalculated percent of GLI predicted",
     }
-    return f"{words.get(what, what)} from the resolved value and demographics"
+    text = f"{words.get(what, what)} from the resolved value and demographics"
+    if name.startswith("gli_global_"):
+        # the report's own z-scores depend on the ethnic group the operator chose;
+        # these are the same quantities under one equation for every participant
+        return (
+            text.replace("GLI", "GLI global (race-neutral, 2022)")
+            + " (sex, age and height; no ethnic group)"
+        )
+    return text
 
 
 def dictionary_rows(dataset: Dataset, n_records: int) -> list[Row]:

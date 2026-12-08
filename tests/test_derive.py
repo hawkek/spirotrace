@@ -345,6 +345,110 @@ def test_gli_rows_from_fixture_results_and_pattern_gli() -> None:
     assert run_.rspiro_version == "fixture"
 
 
+def gl(pred: float, lln: float, z: float, z2012: float = 0.0) -> GliRange:
+    """A point result with GLI-2012 fields and the GLI Global ones beside them."""
+    return GliRange(
+        pred + 0.1,
+        pred + 0.1,
+        lln + 0.1,
+        lln + 0.1,
+        z2012,
+        z2012,
+        zgl_min=z,
+        zgl_max=z,
+        predgl_min=pred,
+        predgl_max=pred,
+        llngl_min=lln,
+        llngl_max=lln,
+    )
+
+
+def test_gli_global_rows_sit_beside_the_gli_2012_rows() -> None:
+    # the reports were computed under whichever ethnic setting the operator chose;
+    # the race-neutral equation puts every participant on one footing
+    results = {
+        ("11|pre", "FEV1"): gl(3.0, 2.4, 0.10, z2012=-0.4),
+        ("11|pre", "FVC"): gl(3.9, 3.1, -0.50, z2012=-0.8),
+        ("11|pre", "FEV1FVC"): gl(0.79, 0.69, -1.90, z2012=0.6),
+    }
+    run_, _ = derive({**NORMAL, **DEMO}, gli_results=results)
+    d = by_name(run_)
+    assert d["gli_global_FEV1_pre_z"].value == "0.10"
+    assert d["gli_global_FEV1_pre_pred"].value == "3.000"
+    assert d["gli_global_FEV1_pre_lln"].value == "2.400"
+    assert d["gli_global_FEV1_pre_pctpred"].value == "101.7"  # 100 * 3.05 / 3.0
+    assert {k.parameter for k in d["gli_global_FEV1_pre_z"].inputs} == {
+        P.FEV1,
+        P.AGE,
+        P.HEIGHT,
+        P.SEX,
+    }
+    # the GLI-2012 rows are what they were
+    assert d["gli_FEV1_pre_z"].value == "-0.40" and d["gli_FEV1_pre_pred"].value == (
+        "3.100"
+    )
+    # the same flowchart on each set of z-scores: the ratio is below the limit
+    # under GLI Global only
+    assert d["pattern_gli"].value == "normal"
+    assert d["pattern_gli_global"].value == "obstruction"
+    names = [r.name for r in run_.rows]
+    assert names.index("pattern_gli") < names.index("gli_global_FEV1_pre_z")
+    assert names[-1] == "pattern_gli_global"
+
+
+def test_gli_global_needs_no_ethnic_group() -> None:
+    demo = {**DEMO, (P.REFERENCE_SPIROMETRY, R.MEASURED): "Local equations"}
+    results = {
+        ("11|pre", "FEV1"): GliRange(
+            None, None, None, None, None, None, 0.1, 0.1, predgl_min=3.0, llngl_min=2.4
+        ),
+        ("11|pre", "FVC"): GliRange(
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            -0.5,
+            -0.5,
+            predgl_min=3.9,
+            llngl_min=3.1,
+        ),
+        ("11|pre", "FEV1FVC"): GliRange(
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            0.2,
+            0.2,
+            predgl_min=0.79,
+            llngl_min=0.69,
+        ),
+    }
+    run_, _ = derive({**NORMAL, **demo}, gli_results=results)
+    d = by_name(run_)
+    assert run_.gli_inputs == 1
+    assert d["gli_global_FEV1_pre_z"].value == "0.10"
+    assert d["pattern_gli_global"].value == "normal"
+    # no GLI-2012 group to compute under: those rows say why
+    assert d["gli_FEV1_pre_z"].value == ""
+    assert d["gli_FEV1_pre_z"].status.startswith("not computed: missing or flagged")
+    assert "GLI ethnic group" in d["gli_FEV1_pre_z"].status
+    assert d["pattern_gli"].status == d["gli_FEV1_pre_z"].status
+
+
+def test_gli_global_rows_say_why_when_not_computed() -> None:
+    d = by_name(derive({**NORMAL, **DEMO})[0])
+    assert d["gli_global_FEV1_pre_z"].status == "not computed: rspiro absent"
+    assert d["pattern_gli_global"].status == "not computed: rspiro absent"
+    d = by_name(derive(NORMAL, gli_results={})[0])  # no age, height or sex
+    assert d["gli_global_FEV1_pre_z"].status.startswith("not computed: missing")
+    assert "GLI ethnic group" not in d["gli_global_FEV1_pre_z"].status
+    assert d["pattern_gli_global"].status == d["gli_global_FEV1_pre_z"].status
+
+
 def test_without_rspiro_only_gli_and_pattern_gli_are_blank() -> None:
     run_, _ = derive({**NORMAL, **DEMO})
     d = by_name(run_)

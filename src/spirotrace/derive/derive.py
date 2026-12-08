@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import ClassVar
 
@@ -14,7 +14,13 @@ from spirotrace.checks.thresholds import DLCO_SI_UNITS, T
 from spirotrace.config import Settings
 from spirotrace.model import ColumnRole, ObservationKey, Parameter
 from spirotrace.resolve import Resolved, ResolvedValue
-from spirotrace.rspiro import GliResults, GliSubject, RspiroBridge, RspiroError
+from spirotrace.rspiro import (
+    GliRange,
+    GliResults,
+    GliSubject,
+    RspiroBridge,
+    RspiroError,
+)
 from spirotrace.store import ReadRecord, Row
 
 P, R = Parameter, ColumnRole
@@ -52,8 +58,10 @@ DERIVED_NAMES: tuple[str, ...] = (
     "grade_fev1",
     "grade_fvc",
     "pattern_gli",
+    "pattern_gli_global",
 )
-"""Fixed-name rows; the ``gli_<param>_<phase>_<what>`` rows are added per record."""
+"""Fixed-name rows; the ``gli_<param>_<phase>_<what>`` and
+``gli_global_<param>_<phase>_<what>`` rows are added per record."""
 
 NOT_COMPUTED_RSPIRO = "not computed: rspiro absent"
 YES_NO = {True: "yes", False: "no", None: ""}
@@ -103,7 +111,8 @@ class DeriveRun:
     rows: list[DerivedRow] = field(default_factory=list)
     flags: list[Flag] = field(default_factory=list)
     rspiro_version: str = ""
-    """Empty when no bridge ran (gli_* and pattern_gli are then not computed)."""
+    """Empty when no bridge ran (the gli_* rows and both gli patterns are then
+    not computed)."""
     not_run_reason: str = ""
     gli_inputs: int = 0
     """Subject-phases sent to the bridge; 0 means no record had usable demographics."""
@@ -479,15 +488,26 @@ def _bdr_rows(vals: _Values) -> list[DerivedRow]:
 # --- the GLI recalculation (point values) --------------------------------------
 
 
-def _gli_subjects(vals: _Values, ctx: RecordContext) -> tuple[list[GliSubject], str]:
-    """The record's point subjects, or none with the reason (the demographics)."""
+def _gli_subjects(
+    vals: _Values, ctx: RecordContext
+) -> tuple[list[GliSubject], str, str]:
+    """The record's point subjects, and why none for GLI 2012 and for GLI global.
+
+    GLI global takes sex, age and height only, so a record whose reference text
+    names no GLI-2012 ethnic group still sends its spirometry (with no group:
+    the bridge then returns the GLI global values alone).
+    """
     demo, why = demographics(ctx)
+    why_global = ""
     if demo is None:
-        return [], why
+        demo, why_global = demographics(ctx, group_required=False)
+        if demo is None:
+            return [], why, why_global
     age, ht = vals.number(P.AGE, R.MEASURED), vals.number(P.HEIGHT, R.MEASURED)
     vals.take()
     if age is None or ht is None:
-        return [], "missing or flagged: age or height"
+        reason = "missing or flagged: age or height"
+        return [], why or reason, reason
     out: list[GliSubject] = []
     rid = vals.record_id
     for phase, vrole, _l, _p, _z, _t in SPIRO_PHASES:
@@ -509,7 +529,9 @@ def _gli_subjects(vals: _Values, ctx: RecordContext) -> tuple[list[GliSubject], 
         if x is not None:
             dvals[name] = (x, 0.0)
     vals.take()
-    if dvals:
+    # diffusion is recalculated under the same condition as before: a record
+    # sent for GLI global alone sends its spirometry only
+    if dvals and not why:
         out.append(
             GliSubject(
                 f"{rid}|measured",
@@ -523,13 +545,44 @@ def _gli_subjects(vals: _Values, ctx: RecordContext) -> tuple[list[GliSubject], 
                 si=DLCO_SI_UNITS,
             )
         )
-    return out, ""
+    return out, why, why_global
 
 
-def _gli_rows(
-    vals: _Values, results: GliResults | None, available: bool, why: str
+_Slot = tuple[str, ColumnRole, Parameter, str]
+_SPIRO_SLOTS: tuple[_Slot, ...] = tuple(
+    (phase, vrole, param, name)
+    for phase, vrole, *_ in SPIRO_PHASES
+    for param, name in GLI_PARAM.items()
+)
+_DIFFUSION_SLOTS: tuple[_Slot, ...] = tuple(
+    ("measured", R.MEASURED, param, name) for param, name in DIFFUSION
+)
+
+
+def _gli_2012(g: GliRange) -> tuple[float | None, float | None, float | None]:
+    return g.z_min, g.lln_min, g.pred_min
+
+
+def _gli_global(g: GliRange) -> tuple[float | None, float | None, float | None]:
+    return g.zgl_min, g.llngl_min, g.predgl_min
+
+
+def _gli_family(
+    vals: _Values,
+    results: GliResults | None,
+    available: bool,
+    why: str,
+    *,
+    prefix: str,
+    slots: Iterable[_Slot],
+    pick: Callable[[GliRange], tuple[float | None, float | None, float | None]],
+    pattern_name: str,
 ) -> list[DerivedRow]:
-    """``why`` is the record's reason for sending nothing to the bridge, else ``""``."""
+    """One equation set's rows (z, LLN, predicted, % predicted) and its pattern.
+
+    ``why`` is the record's reason for having nothing from this equation set,
+    else ``""``; ``pick`` takes the set's z, LLN and predicted from a result.
+    """
     rows: list[DerivedRow] = []
     rid = vals.record_id
     if why:
@@ -538,42 +591,28 @@ def _gli_rows(
         status = NOT_COMPUTED_RSPIRO
     else:
         status = "not computed: no recalculation returned"
-    phases = [(phase, vrole) for phase, vrole, *_ in SPIRO_PHASES]
-    slots = [
-        (phase, vrole, param, name)
-        for phase, vrole in phases
-        for param, name in GLI_PARAM.items()
-    ]
-    slots += [("measured", R.MEASURED, param, name) for param, name in DIFFUSION]
     zs: dict[str, float] = {}
     for phase, vrole, param, name in slots:
         v = vals.usable(param, vrole)
         if v is None or v.resolved.parsed_value is None:
             continue
         g = results.get((f"{rid}|{phase}", name)) if results else None
-        base = f"gli_{param.value}_{phase}"
+        base = f"{prefix}_{param.value}_{phase}"
         demo_inputs = [
             x for p in (P.AGE, P.HEIGHT, P.SEX) if (x := vals.get(p, R.MEASURED))
         ]
         inputs = [v, *demo_inputs]
         value = v.resolved.parsed_value
-        if g is None or not available:
+        if why or g is None or not available:
             for what in ("z", "lln", "pred", "pctpred"):
                 rows.append(_row(vals, f"{base}_{what}", None, "", inputs, status))
             continue
-        z = g.z_min if g.z_min is not None else None
-        pred = g.pred_min
+        z, lln, pred = pick(g)
         rows.append(
             _row(vals, f"{base}_z", None if z is None else f"{z:.2f}", "", inputs)
         )
         rows.append(
-            _row(
-                vals,
-                f"{base}_lln",
-                None if g.lln_min is None else f"{g.lln_min:.3f}",
-                "",
-                inputs,
-            )
+            _row(vals, f"{base}_lln", None if lln is None else f"{lln:.3f}", "", inputs)
         )
         rows.append(
             _row(
@@ -597,7 +636,7 @@ def _gli_rows(
             zs[f"{param.value}|{phase}"] = z
     # the same flowchart on the recalculated pre-bronchodilator z
     if why or not available:
-        rows.append(_row(vals, "pattern_gli", None, "", [], status))
+        rows.append(_row(vals, pattern_name, None, "", [], status))
         return rows
     rz, fz = zs.get("FEV1_FVC|pre"), zs.get("FVC|pre")
     obs = None if rz is None else rz < T("z_lln")
@@ -612,7 +651,7 @@ def _gli_rows(
     rows.append(
         _row(
             vals,
-            "pattern_gli",
+            pattern_name,
             pattern_from_flags(obs, low_fvc, tlc),
             f"ratio:{'z' if rz is not None else ''} fvc:{'z' if fz is not None else ''} "
             f"tlc:{tlc_basis}{' (printed)' if tlc_basis else ''}",
@@ -620,6 +659,44 @@ def _gli_rows(
         )
     )
     return rows
+
+
+def _gli_rows(
+    vals: _Values,
+    results: GliResults | None,
+    available: bool,
+    why: str,
+    why_global: str,
+) -> list[DerivedRow]:
+    """The GLI-2012 rows under the report's ethnic group, then the GLI global rows.
+
+    The reports were computed under whichever ethnic setting the operator
+    chose, so their z-scores are not on one footing across participants; the
+    race-neutral GLI global (2022) rows beside them are. Diffusion has no
+    ethnic setting and is recalculated once.
+    """
+    return [
+        *_gli_family(
+            vals,
+            results,
+            available,
+            why,
+            prefix="gli",
+            slots=(*_SPIRO_SLOTS, *_DIFFUSION_SLOTS),
+            pick=_gli_2012,
+            pattern_name="pattern_gli",
+        ),
+        *_gli_family(
+            vals,
+            results,
+            available,
+            why_global,
+            prefix="gli_global",
+            slots=_SPIRO_SLOTS,
+            pick=_gli_global,
+            pattern_name="pattern_gli_global",
+        ),
+    ]
 
 
 # --- the entry point -------------------------------------------------------------
@@ -637,7 +714,7 @@ def derive_records(
     contexts: dict[str, RecordContext] = {}
     values: dict[str, _Values] = {}
     subjects: list[GliSubject] = []
-    reasons: dict[str, str] = {}
+    reasons: dict[str, tuple[str, str]] = {}
     for rec in resolved.records:
         usable_only = ReadRecord(
             rec.record,
@@ -648,9 +725,9 @@ def derive_records(
         contexts[rec.record_id] = ctx
         vals = _Values(rec.record_id, resolved.of_record(rec.record_id))
         values[rec.record_id] = vals
-        own, why = _gli_subjects(vals, ctx)
+        own, why, why_global = _gli_subjects(vals, ctx)
         subjects.extend(own)
-        reasons[rec.record_id] = why
+        reasons[rec.record_id] = (why, why_global)
     run.gli_inputs = len(subjects)
     results = gli_results
     available = results is not None
@@ -673,7 +750,7 @@ def derive_records(
     for rec in resolved.records:
         vals, ctx = values[rec.record_id], contexts[rec.record_id]
         rows = _derive_record(vals, has_tlc=vals.has_parameter(P.TLC))
-        rows.extend(_gli_rows(vals, results, available, reasons[rec.record_id]))
+        rows.extend(_gli_rows(vals, results, available, *reasons[rec.record_id]))
         run.rows.extend(rows)
         by_name = {r.name: r for r in rows}
         for r in derived_rules:

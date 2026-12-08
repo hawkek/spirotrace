@@ -64,6 +64,30 @@ def test_subject_row_and_input_file_round_trip(tmp_path: Path) -> None:
     )
 
 
+def test_a_subject_without_a_gli_2012_group_sends_a_blank_group() -> None:
+    # GLI Global needs no ethnic group, so a record whose reference text names
+    # none is still sent; the blank makes R leave the GLI-2012 fields empty
+    row = GliSubject(
+        "x|pre", 2, 0, 40.0, 40.0, 170.0, 170.0, {"FEV1": (3.0, 0.0)}
+    ).row()
+    assert row["eth"] == "" and row["sex"] == "2"
+
+
+def test_gli_global_fields_parse_and_default_to_none() -> None:
+    g = GliRange.from_row(
+        {"zgl_min": "0.1", "zgl_max": "0.2", "predgl_min": "3.3", "predgl_max": "3.4",
+         "llngl_min": "2.5", "llngl_max": "NA"}
+    )  # fmt: skip
+    assert (g.predgl_min, g.predgl_max, g.llngl_min, g.llngl_max) == (
+        3.3,
+        3.4,
+        2.5,
+        None,
+    )
+    # a result file written before these columns existed still reads
+    assert GliRange.from_row({"z_min": "0.1"}).predgl_min is None
+
+
 def test_output_fixture_parses_into_ranges() -> None:
     res = read_output(FIXTURES / "grid_output.csv")
     assert len(res) == 603
@@ -78,8 +102,12 @@ def test_output_fixture_parses_into_ranges() -> None:
     )
     assert fvc.zeth[0] == (fvc.z_min, fvc.z_max)  # alt: group 1 is the report's group
     assert fvc.zgl_min is not None
+    # GLI Global predicted and LLN come with its z, for spirometry only
+    assert fvc.predgl_min is not None and fvc.llngl_min is not None
+    assert fvc.llngl_min < fvc.predgl_min
     diff = res[("g021|diffusion", "TLCO")]
     assert diff.has_z and diff.zgl_min is None and diff.zeth == (None,) * 5
+    assert diff.predgl_min is None and diff.llngl_min is None
     assert GliRange.from_row({"pred_min": "NA", "z_min": ""}).pred_min is None
 
 
@@ -140,8 +168,34 @@ def test_live_rspiro_reproduces_the_fixed_grid() -> None:
             "z_max",
             "zgl_min",
             "zgl_max",
+            "predgl_min",
+            "predgl_max",
+            "llngl_min",
+            "llngl_max",
         ):
             a, b = getattr(g, name), getattr(got, name)
             assert (a is None) == (b is None), (k, name)
             if a is not None:
                 assert abs(a - b) < 1e-6, (k, name)
+
+
+def test_live_gli_global_is_computed_without_an_ethnic_group() -> None:
+    bridge = _live_bridge()
+    values = {"FEV1": (3.0, 0.0), "FVC": (4.0, 0.0), "FEV1FVC": (0.75, 0.0)}
+    with_group = GliSubject("a|pre", 1, 1, 50.0, 50.0, 170.0, 170.0, values)
+    no_group = GliSubject("b|pre", 1, 0, 50.0, 50.0, 170.0, 170.0, values)
+    try:
+        res = bridge.compute([with_group, no_group])
+    except RspiroError as exc:
+        pytest.skip(f"rspiro not usable: {exc}")
+    a, b = res[("a|pre", "FEV1")], res[("b|pre", "FEV1")]
+    assert a.z_min is not None and a.pred_min is not None
+    assert b.z_min is None and b.pred_min is None and b.lln_min is None
+    # the race-neutral values do not depend on the group
+    for name in ("zgl_min", "predgl_min", "llngl_min"):
+        assert getattr(a, name) is not None
+        assert getattr(a, name) == pytest.approx(getattr(b, name))
+    # rspiro's own figures for a 50-year-old man of 170 cm (run once by hand)
+    assert b.predgl_min == pytest.approx(3.327, abs=0.001)
+    assert b.llngl_min == pytest.approx(2.509, abs=0.001)
+    assert b.zgl_min == pytest.approx(-0.671, abs=0.001)

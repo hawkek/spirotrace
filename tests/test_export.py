@@ -31,6 +31,7 @@ from spirotrace.export import (
 from spirotrace.model import ObservationKey, Page, TextSource
 from spirotrace.privacy import MASK, QC_SUMMARY_FILE, VARIABLE_SUMMARY_FILE
 from spirotrace.resolve import merge_events, resolve_records
+from spirotrace.rspiro import GliRange
 from spirotrace.store import Event, RawStore, ReadRecord, read_rows
 
 HASH = "ab" * 32
@@ -220,6 +221,47 @@ def test_long_free_text_and_site_identifiers() -> None:
 
 
 # --- dictionary ----------------------------------------------------------------------
+
+
+def test_gli_global_columns_are_in_the_dataset_and_described() -> None:
+    spec = {
+        **SPEC,
+        (P.FVC, R.Z): "-0.30",
+        (P.HEIGHT, R.MEASURED): "170",
+        (P.REFERENCE_SPIROMETRY, R.MEASURED): "GLI 2012 Caucasian",
+    }
+    rec = cells(spec)
+    store = RawStore(
+        records=[ReadRecord(rec.record, dict(rec.observations), list(rec.conditions))],
+        pages=[Page(HASH, 1, "summary", 1, 40, 0, 0.0, 0.2, TextSource.TEXT_LAYER)],
+        flags=run(rec),
+        file_names={HASH: "11.pdf"},
+    )
+    s = default_settings()
+    resolved = resolve_records(store, merge_events([]), s)
+    results = {
+        ("11|pre", name): GliRange(
+            3.2, 3.2, 2.5, 2.5, -0.4, -0.4, 0.1, 0.1,
+            predgl_min=3.0, llngl_min=2.4,
+        )
+        for name in ("FEV1", "FVC", "FEV1FVC")
+    }  # fmt: skip
+    d = build_dataset(store, resolved, derive_records(resolved, s, gli_results=results))
+    row = d.wide_rows[0]
+    assert row["gli_FEV1_pre_z"] == "-0.40" and row["gli_global_FEV1_pre_z"] == "0.10"
+    assert row["gli_global_FEV1_pre_lln"] == "2.400"
+    assert row["pattern_gli_global"] == "normal"
+    cols = d.wide_columns
+    # the fixed-name patterns sit together; the GLI global set follows the GLI-2012 set
+    assert cols.index("pattern_gli_global") == cols.index("pattern_gli") + 1
+    assert cols.index("gli_FVC_pre_z") < cols.index("gli_global_FEV1_pre_z")
+    entry = {r["name"]: r for r in dictionary_rows(d, 1) if r["section"] == "column"}
+    described = entry["gli_global_FEV1_pre_z"]
+    assert described["kind"] == "number"
+    assert "GLI global (race-neutral, 2022) z-score" in described["description"]
+    assert "no ethnic group" in described["description"]
+    assert "race-neutral" in entry["pattern_gli_global"]["description"]
+    assert "race-neutral" not in entry["gli_FEV1_pre_z"]["description"]
 
 
 def test_dictionary_describes_every_column_and_every_rule() -> None:
