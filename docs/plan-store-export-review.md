@@ -404,6 +404,9 @@ carrying every open flag's rule id and message, the suggestion if any, the
 observation's raw text and parsed value, and the other cells of the same table
 row for context. Items answered by the current reviewer are hidden unless
 "show answered" is ticked; answers by other reviewers are shown on the item.
+"still an error" lists instead every item an error rule still names after the
+answers, answered or not (these are blank in the dataset until settled). The
+other cells of the row can be opened from an item and answered, flagged or not.
 Record-level flags appear as a note on the record's items. Order: core fields
 first, then errors before checks, then by record id, page and position on the
 page; `--core-only` queues core fields only. The core-field list is the

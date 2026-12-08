@@ -31,6 +31,8 @@
   table.row td, table.row th { border-bottom: 1px solid var(--line); padding: 3px 6px; text-align: left; font-weight: normal; }
   table.row th { color: var(--muted); font-size: 12px; }
   table.row td.this { font-weight: 600; }
+  table.row td.open { cursor: pointer; color: #2c4f8f; text-decoration: underline dotted; }
+  table.row td.open:hover { background: #eef4ff; }
   .note { color: var(--muted); font-size: 13px; }
   .others { margin: 6px 0; padding: 6px 8px; background: #eef4ff; border-radius: 3px; }
   .mine { margin: 6px 0; padding: 6px 8px; background: #e9f7ee; border-radius: 3px; }
@@ -60,6 +62,7 @@
     <button id="next" title="Alt+Right">next &rarr;</button>
   </span>
   <label><input type="checkbox" id="showAnswered"> show answered</label>
+  <label title="values an error rule still names after your answer: blank in the dataset until settled"><input type="checkbox" id="stillError"> still an error</label>
   <label>rule <select id="ruleFilter"><option value="">all</option></select></label>
   <button id="finish" title="writes the session row and stops the server">Finish session</button>
 </header>
@@ -91,6 +94,8 @@
 (function () {
   "use strict";
   var items = [], index = 0, shownAt = null, shownMs = 0, inFlight = false;
+  // a cell opened from the current item's row; leaving it returns to the list
+  var detour = null;
   var $ = function (id) { return document.getElementById(id); };
 
   function fetchJSON(url, opts) {
@@ -107,7 +112,8 @@
 
   function loadItems(keepKey) {
     var answered = $("showAnswered").checked ? "1" : "0";
-    return fetchJSON("/items?answered=" + answered).then(function (j) {
+    var url = $("stillError").checked ? "/items?still=1" : "/items?answered=" + answered;
+    return fetchJSON(url).then(function (j) {
       items = j.items;
       fillRuleFilter();
       var list = visible();
@@ -120,7 +126,7 @@
       return fetchJSON("/status");
     }).then(function (s) {
       $("counts").textContent = "reviewer " + s.reviewer + " · " + s.open + " open of " + s.items +
-        " items (" + s.core + " core) · " + s.records + " records · " + s.answers + " answers this session" +
+        " items (" + s.core + " core) · " + s.still_error + " still an error · " + s.records + " records · " + s.answers + " answers this session" +
         (s.core_only ? " · core fields only" : "");
       show();
     }).catch(function (e) { message(e.message, "err"); });
@@ -145,16 +151,20 @@
 
   function show() {
     var list = visible();
-    var empty = list.length === 0;
+    var empty = list.length === 0 && !detour;
     $("empty").hidden = !empty;
+    $("empty").textContent = $("stillError").checked ? "No value is still an error." : "Nothing left in the queue for this reviewer.";
     $("item").hidden = empty;
-    $("pos").textContent = empty ? "0 / 0" : (index + 1) + " / " + list.length;
+    $("pos").textContent = list.length === 0 ? "0 / 0" : (index + 1) + " / " + list.length;
+    $("snippet").hidden = empty;
     if (empty) { $("snippet").removeAttribute("src"); $("imageNote").textContent = ""; return; }
-    var it = list[index];
+    var it = detour || list[index];
     var roleText = it.role + (it.position > 1 ? " (position " + it.position + ")" : "");
     $("title").innerHTML = esc(it.parameter) + " · " + esc(roleText) +
-      '<span class="tag ' + it.severity + '">' + it.severity + "</span>" + (it.core ? '<span class="tag core">core</span>' : "");
-    $("where").textContent = "record " + it.record_id + " · " + it.layout + " · page " + it.page;
+      '<span class="tag ' + it.severity + '">' + it.severity + "</span>" + (it.core ? '<span class="tag core">core</span>' : "") +
+      (it.answered && it.open_severity === "error" ? '<span class="tag error">still an error</span>' : "");
+    $("where").textContent = "record " + it.record_id + " · " + it.layout + " · page " + it.page +
+      (detour ? " · opened from the row (previous or next returns to the list)" : "");
     var shown = it.value_state === "value" ? it.value : it.value_state;
     $("value").innerHTML = esc(shown) + (it.unit ? " <small>" + esc(it.unit) + "</small>" : "") +
       (it.raw_text !== it.value ? ' <small>raw "' + esc(it.raw_text) + '"</small>' : "") +
@@ -169,7 +179,14 @@
     var row = it.row.slice();
     row.unshift({ role: it.role, raw: it.raw_text, value: it.value, this_: true });
     $("row").innerHTML = "<tr>" + row.map(function (c) { return "<th>" + esc(c.role) + "</th>"; }).join("") + "</tr>" +
-      "<tr>" + row.map(function (c) { return '<td class="' + (c.this_ ? "this" : "") + '">' + esc(c.raw) + "</td>"; }).join("") + "</tr>";
+      "<tr>" + row.map(function (c) {
+        return c.this_ ? '<td class="this">' + esc(c.raw) + "</td>" :
+          '<td class="open" data-key="' + esc(c.key) + '" title="open this value to check or correct it">' + esc(c.raw) +
+          (c.answer ? " &rarr; " + esc(c.answer) : "") + "</td>";
+      }).join("") + "</tr>";
+    Array.prototype.forEach.call($("row").querySelectorAll("td.open"), function (td) {
+      td.onclick = function () { openCell(it.record_id, td.getAttribute("data-key")); };
+    });
     $("recordNotes").innerHTML = it.record_notes.length ? '<div class="note">record: ' + it.record_notes.map(esc).join("; ") + "</div>" : "";
     $("others").innerHTML = it.others.length ? '<div class="others">other reviewers: ' +
       it.others.map(function (e) { return esc(e.reviewer) + " · " + esc(describe(e)); }).join("; ") + "</div>" : "";
@@ -187,6 +204,12 @@
     shownAt = new Date(); shownMs = Date.now();
   }
 
+  function openCell(record, key) {
+    fetchJSON("/item?record=" + encodeURIComponent(record) + "&key=" + encodeURIComponent(key))
+      .then(function (j) { detour = j.item; show(); })
+      .catch(function (e) { message(e.message, "err"); });
+  }
+
   function message(text, cls) { var m = $("message"); m.textContent = text; m.className = cls; }
 
   function isoLocal(d) {
@@ -196,8 +219,8 @@
   }
 
   function submit() {
-    var list = visible(); if (!list.length || inFlight) { return; }
-    var it = list[index], text = $("answer").value;
+    var list = visible(); if ((!list.length && !detour) || inFlight) { return; }
+    var it = detour || list[index], text = $("answer").value;
     if (!text.trim()) { message("type an answer", "err"); return; }
     inFlight = true;
     fetchJSON("/answer", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -206,13 +229,20 @@
       message("saved: " + j.action, "ok");
       // the item usually leaves the queue; stay at the same place in the list
       var nextKey = list[index + 1] ? list[index + 1].key : null;
-      return loadItems($("showAnswered").checked ? it.key : nextKey);
+      if (detour) {
+        // back to the item the cell was opened from; if its error has cleared it
+        // has left the still-an-error list and the next one takes its place
+        detour = null;
+        return loadItems(list[index] ? list[index].key : null);
+      }
+      return loadItems($("showAnswered").checked || $("stillError").checked ? it.key : nextKey);
     })
     .catch(function (e) { message(e.message, "err"); })
     .then(function () { inFlight = false; $("answer").focus(); });
   }
 
   function move(delta) {
+    if (detour) { detour = null; show(); return; }
     var n = visible().length; if (!n) { return; }
     index = (index + delta + n) % n; show();
   }
@@ -230,8 +260,9 @@
   $("prev").onclick = function () { move(-1); };
   $("next").onclick = function () { move(1); };
   $("snippet").onclick = togglePage;
-  $("showAnswered").onchange = function () { loadItems(); };
-  $("ruleFilter").onchange = function () { index = 0; show(); };
+  $("showAnswered").onchange = function () { detour = null; loadItems(); };
+  $("stillError").onchange = function () { detour = null; index = 0; loadItems(); };
+  $("ruleFilter").onchange = function () { detour = null; index = 0; show(); };
   $("finish").onclick = function () {
     if (!confirm("End the review session? The session's start and end are written now.")) { return; }
     fetchJSON("/quit", { method: "POST" }).then(function () {
