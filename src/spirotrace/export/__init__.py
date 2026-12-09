@@ -24,7 +24,15 @@ from spirotrace.privacy import (
     write_shareable_text,
 )
 from spirotrace.resolve import Resolved
-from spirotrace.store import Event, Notice, RawStore, Row, write_bytes, write_rows
+from spirotrace.store import (
+    Event,
+    Notice,
+    RawStore,
+    Row,
+    now_iso,
+    write_bytes,
+    write_rows,
+)
 
 from .dataset import (
     DATASET_WIDE_FILE,
@@ -47,6 +55,13 @@ from .dictionary import (
     rule_rationales,
     rule_severity_labels,
 )
+from .key_values import (
+    KEY_WORKBOOK_FILE,
+    is_key_derived,
+    is_key_observation,
+    key_columns,
+    write_key_workbook,
+)
 from .qc_report import (
     FIXED_WORDING,
     QC_REPORT_FILE,
@@ -63,6 +78,7 @@ __all__ = [
     "DICTIONARY_FILE",
     "FIXED_WORDING",
     "FREE_TEXT_FILE",
+    "KEY_WORKBOOK_FILE",
     "QC_REPORT_FILE",
     "RULE_CATALOGUE_COLUMNS",
     "STATUS_LONG_FILE",
@@ -76,11 +92,15 @@ __all__ = [
     "column_name",
     "dictionary_rows",
     "export_dataset",
+    "is_key_derived",
+    "is_key_observation",
+    "key_columns",
     "render_html",
     "rule_catalogue_rows",
     "strip_box_svg",
     "summary_lines",
     "write_dataset_files",
+    "write_key_workbook",
     "write_workbook",
 ]
 
@@ -107,8 +127,8 @@ def export_dataset(
     tesseract_version: str = "",
     notice: Notice | None = None,
 ) -> ExportFiles:
-    """Write the dataset views, dictionary, workbook and QC report to ``out_dir`` and
-    the four counts files to ``share_dir`` through the guard."""
+    """Write the dataset views, dictionary, the two workbooks and QC report to
+    ``out_dir`` and the four counts files to ``share_dir`` through the guard."""
     say = notice or (lambda _m: None)
     files = ExportFiles()
     dataset = build_dataset(store, resolved, derived)
@@ -125,6 +145,16 @@ def export_dataset(
             DICTIONARY_COLUMNS,
             derived.rows,
             say,
+        )
+    )
+    files.outputs.append(
+        write_key_workbook(
+            out_dir / KEY_WORKBOOK_FILE,
+            dataset,
+            dict_rows,
+            exported_at=now_iso()[:10],
+            code_version=str(store.stamp.get("code_version", "")),
+            notice=say,
         )
     )
     tables = build_tables(

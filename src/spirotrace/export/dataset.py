@@ -326,6 +326,52 @@ def is_numeric_column(key: ObservationKey) -> bool:
     return kind_of(key.parameter) is ParameterKind.NUMBER
 
 
+def add_sheet(
+    wb: Workbook,
+    title: str,
+    columns: Sequence[str],
+    rows: Iterable[Mapping[str, str]],
+    numeric: set[str],
+    widths: Mapping[str, int] | None = None,
+) -> None:
+    """Add a sheet of plain cells: a bold header, numbers as numbers where the
+    column is numeric, the header row and first column frozen."""
+    ws = wb.create_sheet(title)
+    ws.append(list(columns))
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for r in rows:
+        out: list[object] = []
+        for c in columns:
+            v = r.get(c, "")
+            if c in numeric and v != "":
+                try:
+                    out.append(float(v))
+                    continue
+                except ValueError:
+                    pass
+            out.append(v)
+        ws.append(out)
+    for i, c in enumerate(columns, 1):
+        width = (widths or {}).get(c, max(10, min(40, len(c) + 2)))
+        ws.column_dimensions[get_column_letter(i)].width = width
+    ws.freeze_panes = "B2"
+
+
+def numeric_columns(dataset: Dataset) -> set[str]:
+    """The wide columns a workbook writes as numbers."""
+    numeric = {n for n, k in dataset.column_keys.items() if is_numeric_column(k)} | {
+        "n_open_errors",
+        "n_open_checks",
+        "n_corrected",
+    }
+    return numeric | {
+        n
+        for n in dataset.derived_columns
+        if n.startswith(("gli_", "bdr_")) and not n.startswith("bdr_positive")
+    }
+
+
 def write_workbook(
     path: Path,
     dataset: Dataset,
@@ -340,52 +386,17 @@ def write_workbook(
     are written as numbers where the column is numeric.
     """
     wb = Workbook()
-    bold = Font(bold=True)
-
-    def sheet(
-        title: str,
-        columns: Sequence[str],
-        rows: Iterable[Mapping[str, str]],
-        numeric: set[str],
-    ):
-        ws = wb.create_sheet(title)
-        ws.append(list(columns))
-        for c in ws[1]:
-            c.font = bold
-        for r in rows:
-            out: list[object] = []
-            for c in columns:
-                v = r.get(c, "")
-                if c in numeric and v != "":
-                    try:
-                        out.append(float(v))
-                        continue
-                    except ValueError:
-                        pass
-                out.append(v)
-            ws.append(out)
-        for i, c in enumerate(columns, 1):
-            ws.column_dimensions[get_column_letter(i)].width = max(
-                10, min(40, len(c) + 2)
-            )
-        ws.freeze_panes = "B2"
-        return ws
-
-    numeric = {n for n, k in dataset.column_keys.items() if is_numeric_column(k)} | {
-        "n_open_errors",
-        "n_open_checks",
-        "n_corrected",
-    }
-    numeric |= {
-        n
-        for n in dataset.derived_columns
-        if n.startswith(("gli_", "bdr_")) and not n.startswith("bdr_positive")
-    }
     wb.remove(wb.worksheets[0])
-    sheet("Data", dataset.wide_columns, dataset.wide_rows, numeric)
-    sheet("Status", STATUS_LONG_COLUMNS, dataset.status_long, set())
-    sheet("Dictionary", dictionary_columns, dictionary_rows, {"n_records", "n_blank"})
-    sheet("Derived", DerivedRow.COLUMNS, (r.to_row() for r in derived_rows), set())
+    add_sheet(
+        wb, "Data", dataset.wide_columns, dataset.wide_rows, numeric_columns(dataset)
+    )
+    add_sheet(wb, "Status", STATUS_LONG_COLUMNS, dataset.status_long, set())
+    add_sheet(
+        wb, "Dictionary", dictionary_columns, dictionary_rows, {"n_records", "n_blank"}
+    )
+    add_sheet(
+        wb, "Derived", DerivedRow.COLUMNS, (r.to_row() for r in derived_rows), set()
+    )
     import io
 
     buf = io.BytesIO()
