@@ -27,6 +27,11 @@ REAL_SCANS_NOV26 = (
     "set on the 3 Nov 2026 look at flagged cells of the real scans, counts and "
     "measurements only (decisions.md); synthetic cells in tests/test_checks_image.py"
 )
+NO_BREATH_IN_DEC26 = (
+    "floor 0: the report prints an inspiratory volume near zero when no breath in "
+    "follows the forced breath out; set on the 9 Dec 2026 counts of reviewed "
+    "values of the real reports, counts only (decisions.md)"
+)
 REAL_SCANS_DEC26 = (
     "set on the 4 Dec 2026 counts of the red measurements of the real scans, counts "
     "and measurements only (decisions.md); synthetic cells in tests/test_checks_image.py"
@@ -56,7 +61,7 @@ class Limits:
 PARAMETER_LIMITS: dict[Parameter, Limits] = {
     P.FEV1: Limits(0.1, 8, 0.5, 6.0, f"{MANUAL_S7}; physiological"),
     P.FVC: Limits(0.2, 10, 0.8, 7.5, f"{MANUAL_S7}; physiological"),
-    P.FIVC: Limits(0.2, 10, 0.8, 7.5, f"{MANUAL_S7}; physiological"),
+    P.FIVC: Limits(0.0, 10, 0.8, 7.5, f"{MANUAL_S7}; {NO_BREATH_IN_DEC26}"),
     P.FEV6: Limits(0.2, 10, 0.8, 7.5, f"{MANUAL_S7}; physiological"),
     P.FEV1_FVC: Limits(0.2, 1.0, 0.35, 0.95, "a ratio cannot exceed 1"),
     P.FET: Limits(0.3, 40, 2, 20, f"FET < 2 s fails end-of-test ({MANUAL_S311})"),

@@ -89,3 +89,23 @@ def test_grade_vocabulary() -> None:
         and f[0].keys[0].parameter is P.FVC_GRADE
         and f[0].severity is Severity.ERROR
     )
+
+
+def test_an_fivc_near_zero_is_a_check_not_an_error() -> None:
+    # No breath back in through the device after the forced breath out: the
+    # report prints an inspiratory volume close to zero, on good efforts too
+    # (decision of 9 Dec 2026; the floor was 0.2 L).
+    spec = {
+        (P.FIVC, R.PRE): "0.03",
+        (P.FIVC, R.TRIAL, 2): "0.00",
+        (P.FIVC, R.POST_TRIAL, 3): "0.15",
+    }
+    flags = run(cells(spec))
+    assert not flags_of(flags, "range.outside_possible")
+    # still seen: below the typical range is a check, and the value is kept
+    assert len(flags_of(flags, "range.outside_typical")) == 3
+    # the forced expiratory volumes keep their floor
+    low_fvc = run(cells({(P.FVC, R.PRE): "0.03"}))
+    assert flags_of(low_fvc, "range.outside_possible")
+    # and a volume the device cannot report is still an error
+    assert flags_of(run(cells({(P.FIVC, R.PRE): "10.5"})), "range.outside_possible")
