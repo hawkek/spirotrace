@@ -39,7 +39,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 "spirotrace" = ["rspiro_bridge.R"]
 "spirotrace.layouts" = ["templates/*.yaml"]
-"spirotrace.review" = ["page.html"]
+"spirotrace.review" = ["page.html", "view.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

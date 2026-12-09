@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>spirotrace page view</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --ink: #1d2328; --muted: #6a737b; --line: #d9dde2; --bg: #f6f7f8; --box: #fff;
+    --read: #009E73; --check: #9a6700; --confirmed: #0072B2; --corrected: #8b3fa8; --kept: #56B4E9; --error: #b3261e; --unusable: #1d2328; --none: #8a8985; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  header { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 8px 16px; background: var(--box); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 10; }
+  header label { color: var(--muted); }
+  header select, header button { font: inherit; }
+  header button { padding: 3px 9px; }
+  #pages button.on { font-weight: 600; background: #dfe9fb; border: 1px solid #3b6fc4; border-radius: 3px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; padding: 16px; align-items: start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--box); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
+  #wrap { overflow: auto; max-height: calc(100vh - 84px); padding: 0; }
+  #sheet { position: relative; width: 100%; line-height: 0; background: #fff; }
+  #sheet img { display: block; width: 100%; height: auto; }
+  /* the line is drawn outside the box and the fill is faint, so a small number stays readable under it */
+  .cell { position: absolute; padding: 0; margin: 0; border: 0; border-radius: 1px; cursor: pointer; background: var(--f, transparent); box-shadow: 0 0 0 1.5px var(--c, var(--none)); }
+  .cell:hover, .cell:focus, .cell.on { outline: 2px solid var(--ink); outline-offset: 3px; z-index: 3; }
+  .o-read { --c: var(--read); --f: rgba(0, 158, 115, 0.07); }
+  .o-check { --c: var(--check); --f: rgba(154, 103, 0, 0.16); }
+  .o-confirmed { --c: var(--confirmed); --f: rgba(0, 114, 178, 0.10); }
+  .o-corrected { --c: var(--corrected); --f: rgba(139, 63, 168, 0.14); }
+  .o-kept { --c: var(--kept); --f: rgba(86, 180, 233, 0.20); }
+  .o-error { --c: var(--error); --f: rgba(179, 38, 30, 0.20); }
+  .o-unusable { --c: var(--unusable); --f: rgba(29, 35, 40, 0.18); }
+  .o-none { --c: var(--none); --f: transparent; }
+  .cell.o-error, .cell.o-unusable, .cell.o-check, .cell.o-kept { box-shadow: 0 0 0 2.5px var(--c); }
+  .cell.o-none { box-shadow: none; outline: 1px dashed var(--none); }
+  #sheet.bare .cell { display: none; }
+  #sheet.attention .o-read, #sheet.attention .o-none { display: none; }
+  #tip { position: absolute; z-index: 6; width: max-content; max-width: 340px; background: var(--ink); color: #fff; padding: 7px 10px; border-radius: 4px; font-size: 13px; line-height: 1.4; pointer-events: none; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); }
+  #tip b { font-size: 14px; }
+  #tip .dim { color: #c5cbd1; }
+  #side { position: sticky; top: 60px; display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 76px); overflow: auto; }
+  h2 { margin: 0 0 6px; font-size: 15px; }
+  .where { color: var(--muted); }
+  .note { color: var(--muted); font-size: 13px; }
+  ul.plain { list-style: none; margin: 0; padding: 0; }
+  ul.plain li { padding: 2px 0; }
+  .swatch { display: inline-block; width: 14px; height: 10px; border-radius: 1px; margin: 0 9px 0 2px; vertical-align: -1px; background: var(--f, transparent); box-shadow: 0 0 0 2px var(--c, var(--none)); }
+  #detail dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; }
+  #detail dt { color: var(--muted); }
+  #detail dd { margin: 0; overflow-wrap: anywhere; }
+  .flag { padding: 4px 8px; margin: 4px 0; border-left: 3px solid var(--check); background: #fdf8ea; border-radius: 3px; font-size: 13px; }
+  .flag.error { border-left-color: #b3261e; background: #fbeeed; }
+  .flag code { font-size: 12px; color: var(--muted); }
+  #unplaced li { cursor: pointer; border-bottom: 1px solid var(--line); }
+  #unplaced li:hover { background: #eef4ff; }
+  #message { color: #b3261e; }
+  kbd { font: 12px ui-monospace, Consolas, monospace; background: #eee; border: 1px solid #ccc; border-radius: 3px; padding: 0 4px; }
+</style>
+</head>
+<body>
+<header>
+  <strong>spirotrace page view</strong>
+  <span>
+    <button id="prevRecord" title="Alt+Left">&larr;</button>
+    <label>record <select id="record"></select></label>
+    <button id="nextRecord" title="Alt+Right">&rarr;</button>
+  </span>
+  <span id="pages"></span>
+  <label title="B"><input type="checkbox" id="showBoxes" checked> boxes</label>
+  <label title="hides values read without a flag and empty slots"><input type="checkbox" id="attention"> only values needing a look</label>
+  <span>
+    <button id="zoomOut" title="smaller">&minus;</button>
+    <span id="zoom" class="where">100%</span>
+    <button id="zoomIn" title="larger">+</button>
+  </span>
+  <a id="toReview" href="/">review queue</a>
+  <span id="message"></span>
+</header>
+<main>
+  <section class="panel" id="wrap">
+    <div id="sheet">
+      <img id="scan" alt="the page as scanned">
+      <div id="tip" hidden></div>
+    </div>
+  </section>
+  <aside id="side">
+    <section class="panel">
+      <h2 id="title"></h2>
+      <div class="where" id="where"></div>
+      <ul class="plain" id="legend"></ul>
+      <div class="note" id="notes"></div>
+    </section>
+    <section class="panel" id="detail">
+      <div class="note">Hover over a box to see what was recorded for it. Click it to open the value in review. A number on the page with no box was not captured.</div>
+    </section>
+    <section class="panel" id="unplacedPanel" hidden>
+      <h2>Values with no box on this page</h2>
+      <ul class="plain" id="unplaced"></ul>
+    </section>
+    <div class="note"><kbd>Alt+&larr;</kbd>/<kbd>Alt+&rarr;</kbd> record &nbsp; <kbd>Alt+&uarr;</kbd>/<kbd>Alt+&darr;</kbd> page &nbsp; <kbd>B</kbd> boxes</div>
+  </aside>
+</main>
+<script>
+(function () {
+  "use strict";
+  var records = [], current = null, page = null, view = null, zoom = 100;
+  var $ = function (id) { return document.getElementById(id); };
+  var enc = encodeURIComponent;
+
+  function fetchJSON(url) {
+    return fetch(url).then(function (r) {
+      return r.json().then(function (j) { if (!r.ok) { throw new Error(j.error || r.statusText); } return j; });
+    });
+  }
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function message(text) { $("message").textContent = text || ""; }
+
+  // what was recorded for one value, as [label, text] pairs
+  function facts(b) {
+    var read = b.raw === "" ? "(nothing)" : '"' + b.raw + '"';
+    var stored = b.dataset !== "" ? b.dataset + (b.unit ? " " + b.unit : "") : "blank" + (b.blank_because ? " (" + b.blank_because + ")" : "");
+    if (b.kept_elsewhere) { stored = b.kept_elsewhere; }
+    var out = [["read as", read], ["in the dataset", stored], ["how", b.label]];
+    if (b.answer) { out.push(["your answer", b.answer]); }
+    if (b.other_answers) { out.push(["other reviewers", String(b.other_answers) + " answered"]); }
+    var marks = [];
+    if (b.struck) { marks.push("struck through"); }
+    if (b.marked) { marks.push("marked out of range by the report"); }
+    if (marks.length) { out.push(["on the page", marks.join(", ")]); }
+    out.push(["read by", b.read_method]);
+    return out;
+  }
+
+  function showDetail(b) {
+    $("detail").innerHTML = "<h2>" + esc(b.name) + "</h2><dl>" +
+      facts(b).map(function (f) { return "<dt>" + esc(f[0]) + "</dt><dd>" + esc(f[1]) + "</dd>"; }).join("") + "</dl>" +
+      b.flags.map(function (f) { return '<div class="flag ' + esc(f.severity) + '">' + esc(f.message) + " <code>" + esc(f.rule_id) + "</code></div>"; }).join("");
+  }
+
+  function showTip(b, el) {
+    var tip = $("tip"), sheet = $("sheet");
+    tip.innerHTML = "<b>" + esc(b.name) + "</b><br>" +
+      facts(b).slice(0, 4).map(function (f) { return '<span class="dim">' + esc(f[0]) + ":</span> " + esc(f[1]); }).join("<br>") +
+      b.flags.map(function (f) { return '<br><span class="dim">' + esc(f.severity) + ":</span> " + esc(f.message); }).join("");
+    tip.hidden = false;
+    // below the box, or above it near the foot of the page; kept inside the page
+    var left = Math.min(el.offsetLeft, Math.max(0, sheet.clientWidth - tip.offsetWidth - 4));
+    var below = el.offsetTop + el.offsetHeight + 8;
+    var top = below + tip.offsetHeight > sheet.clientHeight ? el.offsetTop - tip.offsetHeight - 8 : below;
+    tip.style.left = left + "px"; tip.style.top = Math.max(0, top) + "px";
+    showDetail(b);
+  }
+  function hideTip() { $("tip").hidden = true; }
+
+  function openInReview(b) {
+    location.href = "/?record=" + enc(view.record_id) + "&key=" + enc(b.key);
+  }
+
+  function draw() {
+    var sheet = $("sheet");
+    Array.prototype.slice.call(sheet.querySelectorAll(".cell")).forEach(function (el) { el.remove(); });
+    hideTip();
+    view.boxes.forEach(function (b) {
+      var el = document.createElement("button");
+      el.type = "button"; el.className = "cell o-" + b.outcome;
+      el.style.left = (b.box[0] * 100) + "%"; el.style.top = (b.box[1] * 100) + "%";
+      el.style.width = ((b.box[2] - b.box[0]) * 100) + "%"; el.style.height = ((b.box[3] - b.box[1]) * 100) + "%";
+      el.setAttribute("aria-label", b.name + ": " + b.label);
+      el.onmouseenter = el.onfocus = function () { showTip(b, el); };
+      el.onmouseleave = el.onblur = hideTip;
+      el.onclick = function () { openInReview(b); };
+      sheet.insertBefore(el, $("tip"));
+    });
+    $("title").textContent = "record " + view.record_id;
+    $("where").textContent = view.layout + " · page " + view.page + " · " + (view.boxes.length + view.unplaced.length) + " values read";
+    $("legend").innerHTML = view.legend.map(function (g) {
+      return '<li><span class="swatch o-' + esc(g.outcome) + '"></span>' + esc(g.label) + " · " + g.n + "</li>";
+    }).join("") || '<li class="note">nothing was read from this page</li>';
+    $("notes").innerHTML = view.notes.length ? "record: " + view.notes.map(esc).join("; ") : "";
+    $("unplacedPanel").hidden = view.unplaced.length === 0;
+    $("unplaced").innerHTML = "";
+    view.unplaced.forEach(function (b) {
+      var li = document.createElement("li");
+      li.innerHTML = '<span class="swatch o-' + esc(b.outcome) + '"></span>' + esc(b.name) + ' <span class="note">' + esc(b.dataset || b.label) + "</span>";
+      li.onmouseenter = function () { showDetail(b); };
+      li.onclick = function () { openInReview(b); };
+      $("unplaced").appendChild(li);
+    });
+  }
+
+  function open(recordId, pageNo) {
+    current = records.filter(function (r) { return r.record_id === recordId; })[0] || records[0];
+    if (!current) { message("no records in the store"); return; }
+    page = current.pages.indexOf(pageNo) >= 0 ? pageNo : current.pages[0];
+    history.replaceState(null, "", "/view?record=" + enc(current.record_id) + "&page=" + page);
+    $("record").value = current.record_id;
+    $("toReview").href = "/";
+    $("pages").innerHTML = "";
+    current.pages.forEach(function (p) {
+      var b = document.createElement("button");
+      b.textContent = "page " + p; b.className = p === page ? "on" : "";
+      b.onclick = function () { open(current.record_id, p); };
+      $("pages").appendChild(b);
+    });
+    message("");
+    var q = "?record=" + enc(current.record_id) + "&page=" + page;
+    $("scan").src = "/pageimage" + q + "&t=" + Date.now();
+    fetchJSON("/pageview" + q).then(function (v) { view = v; draw(); }).catch(function (e) { message(e.message); });
+  }
+
+  function stepRecord(delta) {
+    if (!records.length) { return; }
+    var at = records.indexOf(current);
+    open(records[(at + delta + records.length) % records.length].record_id, null);
+  }
+  function stepPage(delta) {
+    if (!current) { return; }
+    var at = current.pages.indexOf(page) + delta;
+    if (at >= 0 && at < current.pages.length) { open(current.record_id, current.pages[at]); }
+  }
+  function setZoom(z) {
+    zoom = Math.max(50, Math.min(300, z));
+    $("sheet").style.width = zoom + "%"; $("zoom").textContent = zoom + "%"; hideTip();
+  }
+  function toggleBoxes() { $("sheet").classList.toggle("bare", !$("showBoxes").checked); hideTip(); }
+
+  $("scan").onerror = function () { message("the page could not be drawn (is the report still in reports/?)"); };
+  $("record").onchange = function () { open($("record").value, null); };
+  $("prevRecord").onclick = function () { stepRecord(-1); };
+  $("nextRecord").onclick = function () { stepRecord(1); };
+  $("showBoxes").onchange = toggleBoxes;
+  $("attention").onchange = function () { $("sheet").classList.toggle("attention", $("attention").checked); hideTip(); };
+  $("zoomIn").onclick = function () { setZoom(zoom + 25); };
+  $("zoomOut").onclick = function () { setZoom(zoom - 25); };
+  document.addEventListener("keydown", function (e) {
+    if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); stepRecord(-1); }
+    else if (e.altKey && e.key === "ArrowRight") { e.preventDefault(); stepRecord(1); }
+    else if (e.altKey && e.key === "ArrowUp") { e.preventDefault(); stepPage(-1); }
+    else if (e.altKey && e.key === "ArrowDown") { e.preventDefault(); stepPage(1); }
+    else if ((e.key === "b" || e.key === "B") && !e.altKey && !e.ctrlKey && e.target.tagName !== "SELECT") {
+      $("showBoxes").checked = !$("showBoxes").checked; toggleBoxes();
+    }
+  });
+
+  fetchJSON("/records").then(function (j) {
+    records = j.records;
+    records.forEach(function (r) {
+      var o = document.createElement("option");
+      o.value = r.record_id;
+      o.textContent = r.record_id + " · " + r.layout + (r.flagged ? " · " + r.flagged + " flagged" : "");
+      $("record").appendChild(o);
+    });
+    var params = new URLSearchParams(location.search);
+    open(params.get("record"), Number(params.get("page")));
+  }).catch(function (e) { message(e.message); });
+})();
+</script>
+</body>
+</html>

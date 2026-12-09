@@ -64,6 +64,7 @@
   <label><input type="checkbox" id="showAnswered"> show answered</label>
   <label title="values an error rule still names after your answer: your answer is in the dataset, the error stays on record"><input type="checkbox" id="stillError"> still an error</label>
   <label>rule <select id="ruleFilter"><option value="">all</option></select></label>
+  <a id="pageView" href="/view" title="every value read from this item's page, boxed on the page; hover to see what was recorded">all values on this page</a>
   <button id="finish" title="writes the session row and stops the server">Finish session</button>
 </header>
 <main>
@@ -86,7 +87,7 @@
       <div id="mine"></div>
       <input id="answer" autocomplete="off" spellcheck="false" placeholder="= as read · na · empty · - · struck [value] · x note · withdraw · or the value as printed">
       <div id="message"></div>
-      <div class="keys"><kbd>Enter</kbd> save &nbsp; <kbd>Alt+&larr;</kbd>/<kbd>Alt+&rarr;</kbd> move &nbsp; <kbd>Alt+P</kbd> page view &nbsp; <kbd>Alt+S</kbd> use suggestion</div>
+      <div class="keys"><kbd>Enter</kbd> save &nbsp; <kbd>Alt+&larr;</kbd>/<kbd>Alt+&rarr;</kbd> move &nbsp; <kbd>Alt+P</kbd> whole page &nbsp; <kbd>Alt+S</kbd> use suggestion</div>
     </div>
   </section>
 </main>
@@ -97,6 +98,19 @@
   // a cell opened from the current item's row; leaving it returns to the list
   var detour = null;
   var $ = function (id) { return document.getElementById(id); };
+  // where the reviewer was, kept for this tab so a look at the page view and
+  // back does not lose the place in the list
+  var PLACE = "spirotrace.review.place", wantRule = null;
+  function savePlace() {
+    var list = visible(), at = list[index];
+    try {
+      sessionStorage.setItem(PLACE, JSON.stringify({ answered: $("showAnswered").checked, still: $("stillError").checked,
+        rule: $("ruleFilter").value, key: at ? at.key : null }));
+    } catch (e) { /* private browsing: the place is simply not kept */ }
+  }
+  function readPlace() {
+    try { return JSON.parse(sessionStorage.getItem(PLACE) || "null"); } catch (e) { return null; }
+  }
 
   function fetchJSON(url, opts) {
     return fetch(url, opts).then(function (r) {
@@ -133,7 +147,8 @@
   }
 
   function fillRuleFilter() {
-    var sel = $("ruleFilter"), current = sel.value, rules = {};
+    var sel = $("ruleFilter"), current = wantRule || sel.value, rules = {};
+    wantRule = null;
     items.forEach(function (it) { it.flags.forEach(function (f) { rules[f.rule_id] = (rules[f.rule_id] || 0) + 1; }); });
     sel.innerHTML = "";
     var all = document.createElement("option"); all.value = ""; all.textContent = "all (" + items.length + ")"; sel.appendChild(all);
@@ -157,8 +172,10 @@
     $("item").hidden = empty;
     $("pos").textContent = list.length === 0 ? "0 / 0" : (index + 1) + " / " + list.length;
     $("snippet").hidden = empty;
-    if (empty) { $("snippet").removeAttribute("src"); $("imageNote").textContent = ""; return; }
+    if (empty) { $("snippet").removeAttribute("src"); $("imageNote").textContent = ""; $("pageView").href = "/view"; return; }
     var it = detour || list[index];
+    $("pageView").href = "/view?record=" + encodeURIComponent(it.record_id) + "&page=" + it.page;
+    savePlace();
     var roleText = it.role + (it.position > 1 ? " (position " + it.position + ")" : "");
     $("title").innerHTML = esc(it.parameter) + " · " + esc(roleText) +
       '<span class="tag ' + it.severity + '">' + it.severity + "</span>" + (it.core ? '<span class="tag core">core</span>' : "") +
@@ -281,7 +298,18 @@
     }).catch(function (e) { message(e.message, "err"); });
   };
   window.addEventListener("beforeunload", function () { /* the server writes the session row when it stops */ });
-  loadItems();
+  var place = readPlace() || {};
+  $("showAnswered").checked = !!place.answered;
+  $("stillError").checked = !!place.still;
+  wantRule = place.rule || null;
+  // a value sent from the page view opens beside the list, like one opened from a row
+  var params = new URLSearchParams(location.search);
+  loadItems(place.key).then(function () {
+    if (params.get("record") && params.get("key")) {
+      history.replaceState(null, "", "/");
+      openCell(params.get("record"), params.get("key"));
+    }
+  });
 })();
 </script>
 </body>

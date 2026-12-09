@@ -456,7 +456,23 @@ configured (one Rscript call, about two seconds, shown as "checking"); cohort
 rules at export. Resolve's in-memory result is kept for the session;
 `spirotrace export` writes the authoritative `flags_resolved`.
 
-Browse, record view, history and export stay deferred to the v1.0 app.
+**Page view** (added 9 December 2026; read-only). `GET /view` serves a second
+screen, `/records` the records with their pages, `/pageview?record=&page=` one
+page's values and `/pageimage?record=&page=` the page with nothing drawn on it.
+Each value read from the page is returned with its box as fractions of the page
+(the same box the snippet uses, skew undone), its raw text, the value the
+dataset would hold (`format_value`, or blank with `blank_reason`), an outcome
+(read, open check, confirmed, corrected, kept on a reviewer's answer under an
+open error, blank under an open error, blank as unreadable, excluded or
+disagreed, nothing printed), the open flags that name it and this reviewer's
+answer. Values without a position are listed, not boxed. The statuses come from
+resolve over the session's events and the flags from the session's open flags,
+as the queue's do. The screen lays the boxes over the image; a click opens the
+value in the queue (`/?record=&key=`). Nothing is written: no event, no timing
+row. The time spent in the view is inside the session's wall-clock span and is
+not counted as an answer.
+
+Browse by filter, history and export stay deferred to the v1.0 app.
 
 ## 10. Stamps and staleness
 

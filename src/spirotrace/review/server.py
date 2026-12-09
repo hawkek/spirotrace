@@ -54,12 +54,14 @@ from spirotrace.store import (
 )
 
 from .answers import AnswerError, parse_answer
+from .pageview import build_page_view
 from .queue import (
     CoreField,
     QueueItem,
     build_queue,
     is_gli_input,
     raw_open_flags,
+    record_sort_key,
     shown_value,
 )
 
@@ -69,6 +71,8 @@ SNIPPET_DPI = 300
 SNIPPET_MARGIN = 1.5
 """Margin around the cell, in cell heights."""
 PAGE_VIEW_WIDTH = 1400
+PAGE_IMAGE_WIDTH = 2000
+"""The page view's image: wide enough to read small print when zoomed in."""
 PAGE_CACHE = 4
 """Rendered pages kept in memory (the last few looked at)."""
 BOX_COLOUR = (220, 40, 40)
@@ -302,7 +306,7 @@ class ReviewService:
     def _page_image(self, file_hash: str, page_no: int) -> tuple[Image.Image, Page]:
         page = self._page_rows.get((file_hash, page_no))
         if page is None:
-            raise ReviewError("no page row for this cell")
+            raise ReviewError("no page row for this page")
         name = self.store.file_names.get(file_hash)
         if not name:
             raise ReviewError("the report file name is not in the store")
@@ -361,6 +365,75 @@ class ReviewService:
             page = page.resize((PAGE_VIEW_WIDTH, int(h * PAGE_VIEW_WIDTH / w)))
         return _png(page)
 
+    # --- the page view (read-only) ---------------------------------------------------
+
+    def _record_pages(self, record_id: str) -> tuple[Any, list[int]]:
+        rec = self.store.by_id().get(record_id)
+        if rec is None:
+            raise ReviewError("unknown record")
+        pages = {*rec.record.pages, *(k.page for k in rec.observations)}
+        return rec, sorted(pages)
+
+    def _record_page(self, record_id: str, page_no: int) -> tuple[Any, list[int]]:
+        rec, pages = self._record_pages(record_id)
+        if page_no not in pages:
+            raise ReviewError(f"no page {page_no} in this record")
+        return rec, pages
+
+    def records(self) -> list[dict[str, Any]]:
+        """Every record with its pages, in the queue's record order."""
+        with self._lock:
+            flags = {rid: list(fs) for rid, fs in self.open_flags.items()}
+        out = []
+        for rec in sorted(
+            self.store.records, key=lambda r: record_sort_key(r.record_id)
+        ):
+            _rec, pages = self._record_pages(rec.record_id)
+            named = {
+                k
+                for f in flags.get(rec.record_id, ())
+                if f.severity.value in ("error", "check")
+                for k in f.keys
+            }
+            out.append(
+                {
+                    "record_id": rec.record_id,
+                    "layout": rec.record.layout,
+                    "pages": pages,
+                    "flagged": len(named),
+                }
+            )
+        return out
+
+    def page_view(self, record_id: str, page_no: int) -> dict[str, Any]:
+        """Every value read from one page with its box and how it stands now."""
+        rec, pages = self._record_page(record_id, page_no)
+        with self._lock:
+            merged = merge_events(self.events)
+            flags = list(self.open_flags.get(record_id, ()))
+        resolved = resolve_records(
+            self.store, merged, self.settings, bridge=None, record_ids=[record_id]
+        )
+        return build_page_view(
+            rec,
+            page_no,
+            pages,
+            self._page_rows.get((rec.record.file_hash, page_no)),
+            resolved.of_record(record_id),
+            flags,
+            merged,
+            self.reviewer,
+        )
+
+    def page_image_png(self, record_id: str, page_no: int) -> bytes:
+        """The whole page with nothing drawn on it; the screen lays the boxes over."""
+        rec, _pages = self._record_page(record_id, page_no)
+        img, _page = self._page_image(rec.record.file_hash, page_no)
+        w, h = img.size
+        if w > PAGE_IMAGE_WIDTH:
+            img = img.resize((PAGE_IMAGE_WIDTH, int(h * PAGE_IMAGE_WIDTH / w)))
+        return _png(img)
+
     # --- the session ----------------------------------------------------------------
 
     def close(self) -> dict[str, Any]:
@@ -387,10 +460,8 @@ def _png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def page_html() -> str:
-    return (
-        resources.files(__package__).joinpath("page.html").read_text(encoding="utf-8")
-    )
+def page_html(name: str = "page.html") -> str:
+    return resources.files(__package__).joinpath(name).read_text(encoding="utf-8")
 
 
 # --- HTTP -----------------------------------------------------------------------------
@@ -465,6 +536,25 @@ def _handler_for(service: ReviewService, stop: Callable[[], None]) -> type:
                     self._json(HTTPStatus.OK, {"item": one})
                 elif route == "/status":
                     self._json(HTTPStatus.OK, service.status())
+                elif route == "/view":
+                    self._send(
+                        HTTPStatus.OK,
+                        page_html("view.html").encode("utf-8"),
+                        "text/html; charset=utf-8",
+                    )
+                elif route == "/records":
+                    self._json(HTTPStatus.OK, {"records": service.records()})
+                elif route in ("/pageview", "/pageimage"):
+                    record = q.get("record", "")
+                    try:
+                        page_no = int(q.get("page", ""))
+                    except ValueError:
+                        raise ReviewError("the page must be a number") from None
+                    if route == "/pageview":
+                        self._json(HTTPStatus.OK, service.page_view(record, page_no))
+                    else:
+                        png = service.page_image_png(record, page_no)
+                        self._send(HTTPStatus.OK, png, "image/png")
                 elif route in ("/snippet", "/page"):
                     make = (
                         service.snippet_png if route == "/snippet" else service.page_png
