@@ -40,6 +40,8 @@ Outputs written to a project's `share/` folder are masked or aggregate by defaul
 
 Not yet. When the first usable release is out: `pip install spirotrace`.
 
+If someone has given you a dataset made with spirotrace, [docs/guide-for-researchers.md](docs/guide-for-researchers.md) says how to read it and how to install the code from GitHub to look at the report pages yourself.
+
 ## Citation
 
 See [CITATION.cff](CITATION.cff). A software paper is planned.
