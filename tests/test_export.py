@@ -220,6 +220,59 @@ def test_long_free_text_and_site_identifiers() -> None:
     assert sorted(r["page"] for r in both_pages) == ["1", "2"]
 
 
+def test_a_confirmed_value_is_in_the_dataset_with_its_open_error_counted() -> None:
+    spec = {
+        **SPEC,
+        (P.FVC, R.Z): "-0.30",
+        (P.FVC, R.TRIAL, 1): "2.69",
+        (P.FVC, R.TRIAL, 2): "2.59",
+        (P.FVC, R.TRIAL, 3): "2.61",
+    }
+    best = key(P.FVC, R.TRIAL, 1)
+
+    def dataset(events):
+        rec = cells(spec)
+        store = RawStore(
+            records=[
+                ReadRecord(rec.record, dict(rec.observations), list(rec.conditions))
+            ],
+            pages=[Page(HASH, 1, "summary", 1, 40, 0, 0.0, 0.2, TextSource.TEXT_LAYER)],
+            flags=run(rec),
+            file_names={HASH: "11.pdf"},
+        )
+        s = default_settings()
+        resolved = resolve_records(store, merge_events(events), s)
+        derived = derive_records(resolved, s)
+        return store, resolved, derived, build_dataset(store, resolved, derived)
+
+    *_, before = dataset([])
+    assert before.wide_rows[0]["FVC_trial_1"] == ""
+    assert ("FVC_trial_1", "open error") in {
+        (r["name"], r["reason"]) for r in before.status_long
+    }
+    store, resolved, derived, after = dataset([ev(1, "as_read", k=best)])
+    row = after.wide_rows[0]
+    # the reviewer read the page: the printed value is in the dataset, and the
+    # error the report itself breaks is still counted against the record
+    assert row["FVC_trial_1"] == "2.69"
+    assert row["n_open_errors"] == before.wide_rows[0]["n_open_errors"] != "0"
+    assert "FVC_trial_1" not in {r["name"] for r in after.status_long}
+    long = next(r for r in after.values_long if r["name"] == "FVC_trial_1")
+    assert long["value"] == "2.69" and long["status"] == "confirmed"
+    t = build_tables(store, resolved, derived, after, [], [], "", "")
+    kept = [r for r in t.reading[1] if r["item"] == "kept on confirmation"]
+    assert {(r["category"], r["n"]) for r in kept} >= {
+        ("consistency.best_among_trials", "1")
+    }
+    comp = {r["variable"]: r for r in t.completeness[1]}
+    assert comp["FVC_trial_1"]["n_read"] == "1"
+    assert comp["FVC_trial_1"]["n_confident"] == "0"  # in the dataset, not confident
+    assert ("resting on an open error kept on confirmation", "0") in {
+        (r["category"], r["n"]) for r in t.derived[1]
+    }
+    assert any(line.startswith("kept on confirmation") for line in summary_lines(t))
+
+
 # --- dictionary ----------------------------------------------------------------------
 
 

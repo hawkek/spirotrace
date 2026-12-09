@@ -150,7 +150,8 @@ class ReviewService:
         """The queue as JSON: unanswered items, all items, or the still-an-error list.
 
         ``still_error`` lists every cell an error rule still names after the
-        answers, answered or not: these stay blank in the dataset.
+        answers, answered or not: an answered one is in the dataset with its
+        error on record, an unanswered one is blank.
         """
         if still_error:
             return [it.to_json() for it in self.queue() if it.open_severity == "error"]

@@ -45,7 +45,8 @@ RULE_CATALOGUE_COLUMNS: tuple[str, ...] = (
 )
 
 BLANK_WHEN = (
-    "unreadable, excluded or under reviewer disagreement; an open error flag; "
+    "unreadable, excluded or under reviewer disagreement; an open error flag on a "
+    "value no reviewer has confirmed or typed; "
     "or no value in the cell (empty, dash, not on the page)"
 )
 
@@ -206,7 +207,8 @@ def dictionary_rows(dataset: Dataset, n_records: int) -> list[Row]:
                     "record_id": "record identifier (file and layout); a participant number",
                     "layout": "the layout the record was read with",
                     "pages": "page numbers of the record in its file",
-                    "n_open_errors": "values with an open error flag after review",
+                    "n_open_errors": "values with an open error flag after review (a value a "
+                    "reviewer confirmed or typed is kept in the dataset and still counted here)",
                     "n_open_checks": "values with an open check flag after review",
                     "n_corrected": "values corrected by a reviewer",
                 }[name],

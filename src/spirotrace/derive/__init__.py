@@ -5,8 +5,9 @@ resolved z and LLN as the old script's did (G2 answer 5); the recalculated GLI
 values are their own ``gli_*`` rows, and ``pattern_gli`` applies the same
 flowchart to the recalculated z. A row records the keys of its inputs, their
 statuses and open flag severities. An input is usable when its status is not
-unreadable, excluded or reviewer disagreement and it carries no open error;
-open checks pass and are recorded. The rules of scope ``derived`` run here on
+unreadable, excluded or reviewer disagreement and it carries no open error,
+or carries one on a value a reviewer confirmed or typed; open checks and those
+confirmed errors pass and are recorded. The rules of scope ``derived`` run here on
 each record's rows. Nothing prints.
 """
 
