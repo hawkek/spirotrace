@@ -18,11 +18,13 @@
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
   .panel { background: var(--box); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
   #wrap { overflow: auto; max-height: calc(100vh - 84px); padding: 0; }
-  #sheet { position: relative; width: 100%; line-height: 0; background: #fff; }
+  /* its own stacking context: the boxes' layers stay under the header and the tooltip */
+  #sheet { position: relative; z-index: 0; width: 100%; line-height: 0; background: #fff; }
   #sheet img { display: block; width: 100%; height: auto; }
   /* the line is drawn outside the box and the fill is faint, so a small number stays readable under it */
   .cell { position: absolute; padding: 0; margin: 0; border: 0; border-radius: 1px; cursor: pointer; background: var(--f, transparent); box-shadow: 0 0 0 1.5px var(--c, var(--none)); }
-  .cell:hover, .cell:focus, .cell.on { outline: 2px solid var(--ink); outline-offset: 3px; z-index: 3; }
+  /* no lift on hover: a large box lifted over the cells inside it would hide them from the pointer */
+  .cell:hover, .cell:focus, .cell.on { outline: 2px solid var(--ink); outline-offset: 3px; }
   .o-read { --c: var(--read); --f: rgba(0, 158, 115, 0.07); }
   .o-check { --c: var(--check); --f: rgba(154, 103, 0, 0.16); }
   .o-confirmed { --c: var(--confirmed); --f: rgba(0, 114, 178, 0.10); }
@@ -35,7 +37,7 @@
   .cell.o-none { box-shadow: none; outline: 1px dashed var(--none); }
   #sheet.bare .cell { display: none; }
   #sheet.attention .o-read, #sheet.attention .o-none { display: none; }
-  #tip { position: absolute; z-index: 6; width: max-content; max-width: 340px; background: var(--ink); color: #fff; padding: 7px 10px; border-radius: 4px; font-size: 13px; line-height: 1.4; pointer-events: none; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); }
+  #tip { position: absolute; z-index: 100000; width: max-content; max-width: 340px; background: var(--ink); color: #fff; padding: 7px 10px; border-radius: 4px; font-size: 13px; line-height: 1.4; pointer-events: none; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); }
   #tip b { font-size: 14px; }
   #tip .dim { color: #c5cbd1; }
   #side { position: sticky; top: 60px; display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 76px); overflow: auto; }
@@ -48,6 +50,10 @@
   #detail dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; }
   #detail dt { color: var(--muted); }
   #detail dd { margin: 0; overflow-wrap: anywhere; }
+  #detail button { font: inherit; padding: 2px 8px; margin-top: 6px; }
+  #detail .shared { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
+  #detail .shared h2 { font-size: 14px; }
+  #detail .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .flag { padding: 4px 8px; margin: 4px 0; border-left: 3px solid var(--check); background: #fdf8ea; border-radius: 3px; font-size: 13px; }
   .flag.error { border-left-color: #b3261e; background: #fbeeed; }
   .flag code { font-size: 12px; color: var(--muted); }
@@ -91,7 +97,7 @@
       <div class="note" id="notes"></div>
     </section>
     <section class="panel" id="detail">
-      <div class="note">Hover over a box to see what was recorded for it. Click it to open the value in review. A number on the page with no box was not captured.</div>
+      <div class="note" id="hint">Hover over a box to see what was recorded for it. Click it to open the value in review. Where several values share a spot on the page, a click lists them all here. A number on the page with no box was not captured.</div>
     </section>
     <section class="panel" id="unplacedPanel" hidden>
       <h2>Values with no box on this page</h2>
@@ -103,9 +109,10 @@
 <script>
 (function () {
   "use strict";
-  var records = [], current = null, page = null, view = null, zoom = 100;
+  var records = [], current = null, page = null, view = null, zoom = 100, pinned = false;
   var $ = function (id) { return document.getElementById(id); };
   var enc = encodeURIComponent;
+  var HINT = $("detail").innerHTML;
 
   function fetchJSON(url) {
     return fetch(url).then(function (r) {
@@ -131,22 +138,51 @@
     return out;
   }
 
-  function showDetail(b) {
-    $("detail").innerHTML = "<h2>" + esc(b.name) + "</h2><dl>" +
+  function detailHtml(b) {
+    return "<h2>" + esc(b.name) + "</h2><dl>" +
       facts(b).map(function (f) { return "<dt>" + esc(f[0]) + "</dt><dd>" + esc(f[1]) + "</dd>"; }).join("") + "</dl>" +
       b.flags.map(function (f) { return '<div class="flag ' + esc(f.severity) + '">' + esc(f.message) + " <code>" + esc(f.rule_id) + "</code></div>"; }).join("");
   }
+  // a list pinned by a click stays until it is closed: the pointer has to cross other boxes to reach it
+  function showDetail(b) { if (!pinned) { $("detail").innerHTML = detailHtml(b); } }
+  function unpin() { pinned = false; $("detail").innerHTML = HINT; }
 
-  function showTip(b, el) {
+  // every value whose box covers a point of the page (fractions of it), the smallest box first
+  function valuesAt(x, y) {
+    return view.boxes.filter(function (b) { return x >= b.box[0] && x <= b.box[2] && y >= b.box[1] && y <= b.box[3]; })
+      .sort(function (p, q) { return q.layer - p.layer; });
+  }
+  // the values under the pointer, or under the middle of a box reached by keyboard; that box first
+  function valuesHere(e, b) {
+    var r = $("sheet").getBoundingClientRect(), hits;
+    if (e && e.clientX) { hits = valuesAt((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); }
+    else { hits = valuesAt((b.box[0] + b.box[2]) / 2, (b.box[1] + b.box[3]) / 2); }
+    return [b].concat(hits.filter(function (h) { return h !== b; }));
+  }
+  function listValues(hits) {
+    pinned = true;
+    $("detail").innerHTML = '<div class="top"><h2>' + hits.length + ' values recorded at this spot</h2><button id="unpin">close</button></div>' +
+      hits.map(function (h, i) { return '<div class="shared">' + detailHtml(h) + '<button data-i="' + i + '">open in review</button></div>'; }).join("");
+    $("unpin").onclick = unpin;
+    Array.prototype.slice.call($("detail").querySelectorAll("button[data-i]")).forEach(function (btn) {
+      btn.onclick = function () { openInReview(hits[Number(btn.getAttribute("data-i"))]); };
+    });
+  }
+
+  function showTip(b, el, others) {
     var tip = $("tip"), sheet = $("sheet");
     tip.innerHTML = "<b>" + esc(b.name) + "</b><br>" +
       facts(b).slice(0, 4).map(function (f) { return '<span class="dim">' + esc(f[0]) + ":</span> " + esc(f[1]); }).join("<br>") +
-      b.flags.map(function (f) { return '<br><span class="dim">' + esc(f.severity) + ":</span> " + esc(f.message); }).join("");
+      b.flags.map(function (f) { return '<br><span class="dim">' + esc(f.severity) + ":</span> " + esc(f.message); }).join("") +
+      (others.length ? '<br><span class="dim">also recorded here:</span> ' + others.map(function (o) { return esc(o.name); }).join(", ") +
+        '<br><span class="dim">click to list them</span>' : "");
     tip.hidden = false;
     // below the box, or above it near the foot of the page; kept inside the page
     var left = Math.min(el.offsetLeft, Math.max(0, sheet.clientWidth - tip.offsetWidth - 4));
     var below = el.offsetTop + el.offsetHeight + 8;
     var top = below + tip.offsetHeight > sheet.clientHeight ? el.offsetTop - tip.offsetHeight - 8 : below;
+    // a tall box (a block of text) would push the tooltip off the page: keep it by the pointer's box top
+    if (top < 0) { top = Math.min(el.offsetTop + 8, sheet.clientHeight - tip.offsetHeight - 4); }
     tip.style.left = left + "px"; tip.style.top = Math.max(0, top) + "px";
     showDetail(b);
   }
@@ -158,17 +194,27 @@
 
   function draw() {
     var sheet = $("sheet");
+    unpin();
     Array.prototype.slice.call(sheet.querySelectorAll(".cell")).forEach(function (el) { el.remove(); });
     hideTip();
     view.boxes.forEach(function (b) {
       var el = document.createElement("button");
       el.type = "button"; el.className = "cell o-" + b.outcome;
+      el.style.zIndex = b.layer;  // the smallest box on top, so one inside a larger one can be reached
       el.style.left = (b.box[0] * 100) + "%"; el.style.top = (b.box[1] * 100) + "%";
       el.style.width = ((b.box[2] - b.box[0]) * 100) + "%"; el.style.height = ((b.box[3] - b.box[1]) * 100) + "%";
       el.setAttribute("aria-label", b.name + ": " + b.label);
-      el.onmouseenter = el.onfocus = function () { showTip(b, el); };
-      el.onmouseleave = el.onblur = hideTip;
-      el.onclick = function () { openInReview(b); };
+      // the values under the pointer can change as it moves across a large box
+      var shown = "";
+      el.onmousemove = el.onfocus = function (e) {
+        var hits = valuesHere(e, b), sig = hits.map(function (h) { return h.key; }).join(" ");
+        if (sig !== shown || $("tip").hidden) { shown = sig; showTip(b, el, hits.slice(1)); }
+      };
+      el.onmouseleave = el.onblur = function () { shown = ""; hideTip(); };
+      el.onclick = function (e) {
+        var hits = valuesHere(e, b);
+        if (hits.length > 1) { listValues(hits); } else { openInReview(b); }
+      };
       sheet.insertBefore(el, $("tip"));
     });
     $("title").textContent = "record " + view.record_id;
@@ -233,6 +279,7 @@
   $("zoomIn").onclick = function () { setZoom(zoom + 25); };
   $("zoomOut").onclick = function () { setZoom(zoom - 25); };
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && pinned) { unpin(); return; }
     if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); stepRecord(-1); }
     else if (e.altKey && e.key === "ArrowRight") { e.preventDefault(); stepRecord(1); }
     else if (e.altKey && e.key === "ArrowUp") { e.preventDefault(); stepPage(-1); }

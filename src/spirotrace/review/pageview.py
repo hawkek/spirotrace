@@ -73,6 +73,26 @@ def value_name(key: ObservationKey) -> str:
     return name + (f" {key.display_position}" if key.display_position > 1 else "")
 
 
+def stack_layers(boxes: Sequence[Sequence[float]]) -> list[int]:
+    """The layer of each box on the screen: 1 at the bottom, the smallest on top.
+
+    A free-text block can cover a whole table. Drawn in reading order it would
+    lie over the cells inside it and take every hover and click meant for them,
+    so boxes are stacked by area; boxes of one size keep their order.
+    """
+    by_size = sorted(
+        range(len(boxes)),
+        key=lambda i: (
+            -(boxes[i][2] - boxes[i][0]) * (boxes[i][3] - boxes[i][1]),
+            i,
+        ),
+    )
+    layers = [0] * len(boxes)
+    for layer, i in enumerate(by_size, start=1):
+        layers[i] = layer
+    return layers
+
+
 def _where_kept(key: ObservationKey) -> str:
     if key.parameter in OUT_OF_DATASET:
         return "kept in the free-text file, not the dataset table"
@@ -161,6 +181,10 @@ def build_page_view(
         counts[label] += 1
         (unplaced if box is None else placed).append(entry)
     placed.sort(key=lambda e: (round(e["box"][1], 3), e["box"][0]))
+    for entry, layer in zip(
+        placed, stack_layers([e["box"] for e in placed]), strict=True
+    ):
+        entry["layer"] = layer
     unplaced.sort(key=lambda e: e["name"])
     return {
         "record_id": rec.record_id,
