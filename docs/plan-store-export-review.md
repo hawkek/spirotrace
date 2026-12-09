@@ -53,6 +53,7 @@ my_study/
     values_long_CONTAINS_DATA.csv
     dataset_wide_CONTAINS_DATA.csv
     dataset_CONTAINS_DATA.xlsx
+    dataset_key_CONTAINS_DATA.xlsx
     status_long_CONTAINS_DATA.csv
     free_text_CONTAINS_DATA.csv
     data_dictionary.csv
@@ -188,6 +189,7 @@ coders' start and end cells; `elapsed_ms` is the per-answer figure.
 | `values_long_CONTAINS_DATA.csv` | observation | the dataset view of `resolved`: `record_id`, `layout`, `name` (section 7), `value`, `value_state`, `status`, `raw_text`, `read_method`, `page`, `machine_confirmed_by`; blanked by the derive rule like the wide file, with the reason in `status_long` |
 | `dataset_wide_CONTAINS_DATA.csv` | record | section 7 |
 | `dataset_CONTAINS_DATA.xlsx` | | sheets `Data` (the wide table), `Status` (the long status file), `Dictionary` (the data dictionary), `Derived`; number formats from the printed decimals; no colours or comments, so nothing invites hand editing |
+| `dataset_key_CONTAINS_DATA.xlsx` | | the dataset cut down to one result per measure, for a collaborator: sheets `Read me` (how to read a cell; counts and version, no values), `Key values` (the wide table's columns less single trials, a second column of one kind, predicted values, page numbers, recalculated limits and predicted values, and any column blank in every record; same names and cells) and `Dictionary` (the data dictionary rows of exactly those columns). Columns are chosen by role, not by a list of names |
 | `status_long_CONTAINS_DATA.csv` | blanked cell of the wide table | `record_id`, `name`, `value_state`, `status`, `open_severity`, `reason` |
 | `free_text_CONTAINS_DATA.csv` | free-text observation | `record_id`, `page`, `parameter`, `raw_text`, `parsed_text`, `status`; every parameter with `contains_free_text` goes here and never into the wide table |
 | `data_dictionary.csv` | column of the wide table | section 7 |

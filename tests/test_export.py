@@ -15,6 +15,7 @@ from spirotrace.export import (
     DATASET_WIDE_FILE,
     DICTIONARY_FILE,
     FREE_TEXT_FILE,
+    KEY_WORKBOOK_FILE,
     QC_REPORT_FILE,
     STATUS_LONG_FILE,
     VALUES_LONG_FILE,
@@ -24,6 +25,7 @@ from spirotrace.export import (
     column_name,
     dictionary_rows,
     export_dataset,
+    is_key_derived,
     render_html,
     strip_box_svg,
     summary_lines,
@@ -406,6 +408,7 @@ def test_export_dataset_writes_outputs_and_guarded_share(tmp_path: Path) -> None
         FREE_TEXT_FILE,
         DICTIONARY_FILE,
         WORKBOOK_FILE,
+        KEY_WORKBOOK_FILE,
         QC_REPORT_FILE,
     ):
         assert (out / name).is_file(), name
@@ -425,3 +428,108 @@ def test_export_dataset_writes_outputs_and_guarded_share(tmp_path: Path) -> None
     assert data.cell(row=2, column=header.index("FEV1_pre") + 1).value == 3.05
     wide = read_rows(out / DATASET_WIDE_FILE)
     assert wide[0]["FVC_z"] == "-0.3"
+
+
+# --- the key-values workbook -------------------------------------------------------
+
+
+def test_key_workbook_keeps_one_result_per_measure(tmp_path: Path) -> None:
+    spec = {
+        **SPEC,
+        (P.FEV1, R.Z, 2): "-0.80",
+        (P.FEV1, R.PREDICTED): "3.40",
+        (P.FEV1, R.LLN): "2.60",
+        (P.RV_TLC, R.ULN): "0.45",
+    }
+    rec = cells(spec)
+    store = RawStore(
+        records=[ReadRecord(rec.record, dict(rec.observations), list(rec.conditions))],
+        pages=[Page(HASH, 1, "summary", 1, 40, 0, 0.0, 0.2, TextSource.TEXT_LAYER)],
+        flags=run(rec),
+        file_names={HASH: "11.pdf"},
+    )
+    s = default_settings()
+    resolved = resolve_records(store, merge_events([]), s)
+    derived = derive_records(resolved, s)
+    out = tmp_path / "outputs"
+    export_dataset(out, tmp_path / "share", store, resolved, derived, [], [])
+    wb = load_workbook(out / KEY_WORKBOOK_FILE)
+    assert wb.sheetnames == ["Read me", "Key values", "Dictionary"]
+    data = wb["Key values"]
+    header = [c.value for c in data[1]]
+    assert header[:5] == [
+        "record_id",
+        "layout",
+        "n_open_errors",
+        "n_open_checks",
+        "n_corrected",
+    ]
+    # the result of each measure with its limits and z-score, and what is
+    # worked out from them
+    for name in (
+        "age_measured",
+        "sex_measured",
+        "FEV1_pre",
+        "FEV1_lln",
+        "FEV1_z",
+        "RV_TLC_uln",
+        "fev1_severity",
+    ):
+        assert name in header, name
+    # not a single trial, a second column of one kind, a predicted value, the
+    # page numbers, or a column no record has a value in (FVC_z read as "x")
+    for name in (
+        "pages",
+        "FEV1_trial_1",
+        "FEV1_trial_2",
+        "FEV1_z_2",
+        "FEV1_predicted",
+        "FVC_z",
+    ):
+        assert name not in header, name
+    assert "FVC_z" in [c.value for c in load_workbook(out / WORKBOOK_FILE)["Data"][1]]
+    full = [c.value for c in load_workbook(out / WORKBOOK_FILE)["Data"][1]]
+    assert [n for n in full if n in header] == header  # same names, same order
+    assert data.cell(row=2, column=header.index("FEV1_pre") + 1).value == 3.05
+    assert data.cell(row=2, column=header.index("FEV1_FVC_pre") + 1).value == 0.82
+    assert data.max_row == 2
+
+
+def test_key_workbook_explains_every_column_and_nothing_else(tmp_path: Path) -> None:
+    store, resolved, derived = pipeline_objects()
+    out = tmp_path / "outputs"
+    export_dataset(out, tmp_path / "share", store, resolved, derived, [], [])
+    wb = load_workbook(out / KEY_WORKBOOK_FILE)
+    header = [c.value for c in wb["Key values"][1]]
+    rows = list(wb["Dictionary"].iter_rows(values_only=True))
+    assert rows[0][:2] == ("name", "description")
+    assert [r[0] for r in rows[1:]] == header
+    assert all(r[1] for r in rows[1:]), "a column without a description"
+    ratio = next(r for r in rows[1:] if r[0] == "FEV1_FVC_pre")
+    assert "fraction" in ratio
+
+
+def test_key_workbook_read_me_holds_no_value(tmp_path: Path) -> None:
+    store, resolved, derived = pipeline_objects()
+    store.stamp["code_version"] = "0.0.0+abc1234"
+    out = tmp_path / "outputs"
+    export_dataset(out, tmp_path / "share", store, resolved, derived, [], [])
+    sheet = load_workbook(out / KEY_WORKBOOK_FILE)["Read me"]
+    text = " ".join(str(c.value) for row in sheet for c in row if c.value)
+    for needed in (
+        "One row per record",
+        "fraction",
+        "blank",
+        "0.0.0+abc1234",
+        "1 record",
+    ):
+        assert needed in text, needed
+    for secret in ("3.05", "11.pdf", "SN-1234", "Patient", "Female"):
+        assert secret not in text, secret
+
+
+def test_recalculated_columns_in_the_key_workbook_are_the_z_scores() -> None:
+    assert is_key_derived("pattern") and is_key_derived("bdr_fev1_pct_pred")
+    assert is_key_derived("gli_FEV1_pre_z") and is_key_derived("gli_global_FVC_pre_z")
+    assert not is_key_derived("gli_FEV1_pre_lln")
+    assert not is_key_derived("gli_global_FEV1_pre_pctpred")
