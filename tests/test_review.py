@@ -607,3 +607,92 @@ def test_reviewer_initials_keep_the_case_they_were_first_written_in(
         "sessions_KH.csv",
     ]
     assert {r["reviewer"] for r in read_sessions(folder / "review")} == {"KH"}
+
+
+# --- the page view ----------------------------------------------------------------------
+
+
+def test_page_view_shows_every_value_of_a_page_and_how_it_got_there(
+    tmp_path: Path,
+) -> None:
+    folder, store = ran_project(tmp_path)
+    svc = ReviewService(folder, load_settings(folder), store, "KH")
+    assert [(r["record_id"], r["pages"]) for r in svc.records()] == [
+        ("11", [1]),
+        ("12", [1]),
+    ]
+    first, second = svc.queue()
+    view = svc.page_view("11", 1)
+    rec = store.by_id()["11"]
+    assert view["record_id"] == "11" and view["page"] == 1 and view["pages"] == [1]
+    # one entry per value read from the page, placed or not
+    shown = view["boxes"] + view["unplaced"]
+    assert {b["key"] for b in shown} == {k.to_string() for k in rec.observations}
+    for b in view["boxes"]:
+        x0, y0, x1, y1 = b["box"]
+        assert 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1
+    by_key = {b["key"]: b for b in shown}
+    flagged = by_key[first.key_string]
+    assert flagged["outcome"] == "error" and flagged["label"] == "blank: open error"
+    assert flagged["dataset"] == "" and flagged["raw"] == "x"
+    assert [f["rule_id"] for f in flagged["flags"]] == ["ocr.not_a_number"]
+    plain = next(b for b in shown if b["name"] == "FEV1 · pre")
+    assert plain["outcome"] == "read" and plain["label"] == "read, no flag"
+    assert plain["dataset"] == "3.05" and plain["flags"] == []
+    ratio = next(b for b in shown if b["name"] == "FEV1_FVC · pre")
+    assert ratio["raw"] == "0.824" and ratio["dataset"] == "0.824"
+    # the dataset's own form of a number, not the page's: "3.70" is stored as 3.7
+    fvc = next(b for b in shown if b["name"] == "FVC · pre")
+    assert fvc["raw"] == "3.70" and fvc["dataset"] == "3.7"
+    assert (
+        view["counts"]["read, no flag"] >= 2
+        and view["counts"]["blank: open error"] == 1
+    )
+    # looking writes nothing
+    assert read_events(folder / "review") == [] and svc.counts()["answers"] == 0
+    with pytest.raises(ReviewError, match="unknown record"):
+        svc.page_view("99", 1)
+    with pytest.raises(ReviewError, match="no page 7"):
+        svc.page_view("11", 7)
+
+    # an answer shows at once: corrected, and in the dataset
+    svc.answer({"record_id": "11", "key": first.key_string, "answer": "-0.3"})
+    after = {b["key"]: b for b in svc.page_view("11", 1)["boxes"]}[first.key_string]
+    assert after["outcome"] == "corrected" and after["dataset"] == "-0.3"
+    assert after["answer"] == "typed -0.3" and after["flags"] == []
+    # confirming an unreadable cell as read leaves its error open
+    svc.answer({"record_id": "12", "key": second.key_string, "answer": "="})
+    kept = {b["key"]: b for b in svc.page_view("12", 1)["boxes"]}[second.key_string]
+    assert kept["answer"] == "as_read" and kept["flags"] and kept["dataset"] == ""
+    assert kept["label"].startswith("blank")
+
+
+def test_page_image_is_the_whole_page_without_a_box(tmp_path: Path) -> None:
+    folder, store = ran_project(tmp_path)
+    svc = ReviewService(folder, load_settings(folder), store, "KH")
+    png = svc.page_image_png("11", 1)
+    assert png[:4] == b"\x89PNG" and len(svc._pages) == 1
+    with pytest.raises(ReviewError, match="no page 3"):
+        svc.page_image_png("11", 3)
+
+
+def test_server_serves_the_page_view(served) -> None:
+    _folder, _svc, _server, c, _done, _t = served
+    with c.get("/view") as r:
+        html = r.read().decode("utf-8")
+    assert "spirotrace page view" in html and "/pageview" in html
+    records = c.json("/records")["records"]
+    assert [r["record_id"] for r in records] == ["11", "12"]
+    view = c.json("/pageview?record=11&page=1")
+    assert view["record_id"] == "11" and len(view["boxes"]) >= 3
+    with c.get("/pageimage?record=11&page=1") as r:
+        assert r.headers["Content-Type"] == "image/png" and r.read()[:4] == b"\x89PNG"
+    for bad in ("/pageview?record=99&page=1", "/pageview?record=11&page=x"):
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            c.get(bad)
+        assert exc.value.code == 400
+    # the review page links to the view and opens a value the view sends it
+    with c.get("/") as r:
+        review = r.read().decode("utf-8")
+    assert 'id="pageView"' in review and "/view?record=" in review
+    assert 'params.get("key")' in review
