@@ -696,3 +696,26 @@ def test_server_serves_the_page_view(served) -> None:
         review = r.read().decode("utf-8")
     assert 'id="pageView"' in review and "/view?record=" in review
     assert 'params.get("key")' in review
+
+
+def test_a_small_box_inside_a_large_one_stays_on_top(served) -> None:
+    from spirotrace.review.pageview import stack_layers
+
+    # a free-text block printed over a whole table, one row of it, one cell
+    block = [0.05, 0.60, 0.95, 0.90]
+    row = [0.05, 0.70, 0.95, 0.72]
+    cell = [0.30, 0.70, 0.36, 0.72]
+    assert stack_layers([block, cell, row]) == [1, 3, 2]
+    # boxes of one size keep their order, so no two share a layer
+    assert stack_layers([cell, cell, block]) == [2, 3, 1]
+    _folder, svc, _server, c, _done, _t = served
+    boxes = svc.page_view("11", 1)["boxes"]
+    assert sorted(b["layer"] for b in boxes) == list(range(1, len(boxes) + 1))
+    with c.get("/view") as r:
+        html = r.read().decode("utf-8")
+    # the screen stacks by that layer, and pointing at a box never lifts it
+    # over the smaller boxes inside it
+    assert "zIndex = b.layer" in html
+    assert ".cell:hover" in html and "z-index: 3" not in html
+    # values that share one spot (two fields read from one line) are listed on a click
+    assert "function valuesAt" in html and "values recorded at this spot" in html
