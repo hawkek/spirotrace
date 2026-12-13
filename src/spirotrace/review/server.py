@@ -150,6 +150,8 @@ class ReviewService:
                         f"rspiro did not run ({resolved.check.not_run_reason}): "
                         "gli flags kept as run"
                     )
+        # review time starts when the queue is ready, not while R recalculates
+        self.started = now_iso()
 
     # --- the queue ------------------------------------------------------------------
 

@@ -35,6 +35,7 @@ from spirotrace.review import (
     raw_open_flags,
     record_sort_key,
 )
+from spirotrace.review import server as review_server
 from spirotrace.rspiro import RspiroError
 from spirotrace.store import Event, RawStore, ReadRecord, read_events, read_sessions
 
@@ -389,6 +390,36 @@ def test_gli_flags_are_kept_when_r_is_configured_but_fails(tmp_path: Path) -> No
     assert any("rspiro did not run" in n for n in notices)
     # as when no R is configured at all
     assert z_open(ReviewService(folder, default_settings(), store, "KH"))
+
+
+def test_the_session_starts_once_the_queue_is_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the rerun at start can take minutes in R: waiting for it is not review time
+    folder, store, fev1, _z = gli_project(tmp_path)
+    first = ReviewService(folder, default_settings(), store, "KH")
+    first.answer({"record_id": "11", "key": fev1.to_string(), "answer": "="})
+    clock = iter(f"2026-12-14T10:00:{s:02d}+13:00" for s in range(60))
+    monkeypatch.setattr(review_server, "now_iso", lambda: next(clock))
+    seen: list[str] = []
+
+    class SlowBridge:
+        def compute(self, subjects):
+            seen.append(review_server.now_iso())
+            return {}
+
+    notices: list[str] = []
+    svc = ReviewService(
+        folder,
+        default_settings(),
+        store,
+        "KH",
+        bridge=SlowBridge(),
+        notice=notices.append,
+    )
+    assert seen and svc.started > seen[-1]
+    # the wait is announced before it starts, in counts only
+    assert notices and "1 answer" in notices[0]
 
 
 def test_withdraw_reopens_the_item(tmp_path: Path) -> None:
