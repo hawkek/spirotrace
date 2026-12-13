@@ -199,3 +199,23 @@ def test_live_gli_global_is_computed_without_an_ethnic_group() -> None:
     assert b.predgl_min == pytest.approx(3.327, abs=0.001)
     assert b.llngl_min == pytest.approx(2.509, abs=0.001)
     assert b.zgl_min == pytest.approx(-0.671, abs=0.001)
+
+
+def test_live_one_refused_row_does_not_lose_the_others() -> None:
+    # rspiro stops on a sex it does not know; the subjects share one vector call,
+    # so the bridge must fall back to that row alone
+    bridge = _live_bridge()
+    values = {"FEV1": (3.0, 0.005), "FVC": (4.0, 0.005)}
+    good = GliSubject("a|pre", 1, 1, 50.0, 50.999, 169.5, 170.5, values)
+    bad = GliSubject("b|pre", 3, 1, 50.0, 50.999, 169.5, 170.5, values)
+    last = GliSubject("c|pre", 2, 1, 50.0, 50.999, 169.5, 170.5, values)
+    try:
+        res = bridge.compute([good, bad, last])
+        alone = bridge.compute([good])
+    except RspiroError as exc:
+        pytest.skip(f"rspiro not usable: {exc}")
+    assert res[("b|pre", "FEV1")].z_min is None
+    assert res[("c|pre", "FEV1")].has_z
+    # and the others' numbers are what they are without the refused row
+    assert res[("a|pre", "FEV1")] == alone[("a|pre", "FEV1")]
+    assert res[("a|pre", "FVC")] == alone[("a|pre", "FVC")]
