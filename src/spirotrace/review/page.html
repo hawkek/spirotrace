@@ -64,6 +64,7 @@
   <label><input type="checkbox" id="showAnswered"> show answered</label>
   <label title="values an error rule still names after your answer: your answer is in the dataset, the error stays on record"><input type="checkbox" id="stillError"> still an error</label>
   <label>rule <select id="ruleFilter"><option value="">all</option></select></label>
+  <label title="read through one value for every record, flagged or not, answered or not; an answer is saved like any other">browse <select id="browse"><option value="">flagged values (the queue)</option></select></label>
   <a id="pageView" href="/view" title="every value read from this item's page, boxed on the page; hover to see what was recorded">all values on this page</a>
   <button id="finish" title="writes the session row and stops the server">Finish session</button>
 </header>
@@ -105,7 +106,7 @@
     var list = visible(), at = list[index];
     try {
       sessionStorage.setItem(PLACE, JSON.stringify({ answered: $("showAnswered").checked, still: $("stillError").checked,
-        rule: $("ruleFilter").value, key: at ? at.key : null }));
+        rule: $("ruleFilter").value, browse: browsing(), key: at ? at.key : null }));
     } catch (e) { /* private browsing: the place is simply not kept */ }
   }
   function readPlace() {
@@ -118,15 +119,21 @@
     });
   }
 
+  // one value for every record, chosen in the browse list; empty means the queue
+  function browsing() { return $("browse").value; }
+
   function visible() {
     var rule = $("ruleFilter").value;
-    if (!rule) { return items; }
+    if (!rule || browsing()) { return items; }
     return items.filter(function (it) { return it.flags.some(function (f) { return f.rule_id === rule; }); });
   }
 
   function loadItems(keepKey) {
     var answered = $("showAnswered").checked ? "1" : "0";
     var url = $("stillError").checked ? "/items?still=1" : "/items?answered=" + answered;
+    if (browsing()) { url = "/items?browse=" + encodeURIComponent(browsing()); }
+    // the queue's own filters do not apply to a browsed value
+    ["showAnswered", "stillError", "ruleFilter"].forEach(function (id) { $(id).disabled = !!browsing(); });
     return fetchJSON(url).then(function (j) {
       items = j.items;
       fillRuleFilter();
@@ -168,9 +175,11 @@
     var list = visible();
     var empty = list.length === 0 && !detour;
     $("empty").hidden = !empty;
-    $("empty").textContent = $("stillError").checked ? "No value is still an error." : "Nothing left in the queue for this reviewer.";
+    $("empty").textContent = browsing() ? "No record holds this value." :
+      $("stillError").checked ? "No value is still an error." : "Nothing left in the queue for this reviewer.";
     $("item").hidden = empty;
-    $("pos").textContent = list.length === 0 ? "0 / 0" : (index + 1) + " / " + list.length;
+    $("pos").textContent = (list.length === 0 ? "0 / 0" : (index + 1) + " / " + list.length) +
+      (browsing() ? " · " + list.filter(function (x) { return x.answered; }).length + " answered" : "");
     $("snippet").hidden = empty;
     if (empty) { $("snippet").removeAttribute("src"); $("imageNote").textContent = ""; $("pageView").href = "/view"; return; }
     var it = detour || list[index];
@@ -223,7 +232,8 @@
     if (it.has_image) {
       var src = ($("image").classList.contains("page") ? "/page" : "/snippet") +
         "?record=" + encodeURIComponent(it.record_id) + "&key=" + encodeURIComponent(it.key) + "&t=" + Date.now();
-      img.src = src; $("imageNote").textContent = "";
+      img.src = src;
+      $("imageNote").textContent = it.borrowed_box ? "this value has no box of its own: the comments block of its page is shown" : "";
     } else {
       img.removeAttribute("src"); $("imageNote").textContent = "no box on the page for this cell";
     }
@@ -263,6 +273,8 @@
         detour = null;
         return loadItems(list[index] ? list[index].key : null);
       }
+      // a browsed value stays in its list once answered: move on to the next record
+      if (browsing()) { return loadItems(nextKey || it.key); }
       return loadItems($("showAnswered").checked || $("stillError").checked ? it.key : nextKey);
     })
     .catch(function (e) { message(e.message, "err"); })
@@ -291,6 +303,7 @@
   $("showAnswered").onchange = function () { detour = null; loadItems(); };
   $("stillError").onchange = function () { detour = null; index = 0; loadItems(); };
   $("ruleFilter").onchange = function () { detour = null; index = 0; show(); };
+  $("browse").onchange = function () { detour = null; index = 0; loadItems(); };
   $("finish").onclick = function () {
     if (!confirm("End the review session? The session's start and end are written now.")) { return; }
     fetchJSON("/quit", { method: "POST" }).then(function () {
@@ -304,7 +317,16 @@
   wantRule = place.rule || null;
   // a value sent from the page view opens beside the list, like one opened from a row
   var params = new URLSearchParams(location.search);
-  loadItems(place.key).then(function () {
+  fetchJSON("/values").then(function (j) {
+    j.values.forEach(function (v) {
+      var o = document.createElement("option");
+      o.value = v.parameter + ":" + v.role; o.textContent = v.name + " (" + v.n + ")";
+      $("browse").appendChild(o);
+    });
+    if (place.browse) { $("browse").value = place.browse; }
+  }).catch(function () { /* the queue still works without the list of values */ }).then(function () {
+    return loadItems(place.key);
+  }).then(function () {
     if (params.get("record") && params.get("key")) {
       history.replaceState(null, "", "/");
       openCell(params.get("record"), params.get("key"));

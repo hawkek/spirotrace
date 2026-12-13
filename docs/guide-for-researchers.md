@@ -134,7 +134,7 @@ macOS or Linux:
 ~/spirotrace-env/bin/spirotrace review --project "/path/to/study" --reviewer AB
 ```
 
-Your browser opens the review queue. Click **all values on this page** in the top bar to open the page view. If the browser does not open, copy the address the command prints (it starts `http://127.0.0.1:`) into your browser.
+Your browser opens the review queue. Click **all values on this page** in the top bar to open the page view. To read one value through for every record (the stated interpretation, for example), choose it in the **browse** list in the top bar. If the browser does not open, copy the address the command prints (it starts `http://127.0.0.1:`) into your browser.
 
 A line saying `rspiro: absent` is expected and harmless.
 
