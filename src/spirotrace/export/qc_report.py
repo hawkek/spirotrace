@@ -75,6 +75,76 @@ def _wall_minutes(a: str, b: str) -> float | None:
         return None
 
 
+def _when(text: str) -> datetime | None:
+    """An ISO time as an aware datetime; None when it is not one."""
+    try:
+        d = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.astimezone()
+
+
+@dataclass(frozen=True, slots=True)
+class SessionEffort:
+    """Review time per reviewer from the sessions and the answers given in them."""
+
+    review_minutes: dict[str, float]
+    """reviewer -> minutes from the first value shown to the session's end, summed."""
+    sessions_without_answers: int
+    answers_outside_sessions: int
+    """Answers given in the app at a time no session row covers: their session was
+    closed without Finish, wrote no row, and its time is in no figure."""
+
+
+def session_effort(events: Sequence[Event], sessions: Sequence[Row]) -> SessionEffort:
+    """Review minutes that leave out the wait before the queue was on screen.
+
+    A session row's start is stamped by the server; before December 2026 that
+    was before the rules were rerun over the answers so far, which with R took
+    minutes. Review is taken to start when the first value answered in the
+    session was shown (never before the session's own start: a tab left open
+    from an earlier session can show a value before it), and to end with the
+    session. An answer that carries no shown time counts from the answer.
+    Sessions with no answers add nothing: nothing says a value was looked at.
+    """
+    spans: dict[str, list[tuple[datetime, datetime]]] = defaultdict(list)
+    for s in sessions:
+        started, ended = _when(s["started"]), _when(s["ended"])
+        if started is not None and ended is not None and ended >= started:
+            spans[s["reviewer"]].append((started, ended))
+    for mine in spans.values():
+        mine.sort()
+    first_shown: dict[tuple[str, int], datetime] = {}
+    outside = 0
+    for e in events:
+        answered = _when(e.time)
+        if e.source != "app" or answered is None:
+            continue
+        mine = spans.get(e.reviewer, [])
+        at = next(
+            (i for i, (a, b) in enumerate(mine) if a <= answered <= b),
+            None,
+        )
+        if at is None:
+            outside += 1
+            continue
+        shown = _when(e.shown_at) or answered
+        k = (e.reviewer, at)
+        first_shown[k] = min(first_shown.get(k, shown), shown)
+    minutes: dict[str, float] = {}
+    without = 0
+    for reviewer, mine in spans.items():
+        total = 0.0
+        for i, (started, ended) in enumerate(mine):
+            first = first_shown.get((reviewer, i))
+            if first is None:
+                without += 1
+                continue
+            total += (ended - max(started, min(first, ended))).total_seconds() / 60
+        minutes[reviewer] = total
+    return SessionEffort(minutes, without, outside)
+
+
 def build_tables(
     store: RawStore,
     resolved: Resolved,
@@ -208,6 +278,7 @@ def build_tables(
         m = _wall_minutes(s["started"], s["ended"])
         if m is not None and m >= 0:
             wall[s["reviewer"]] += m
+    by_session = session_effort(events, sessions)
     elapsed = [e.elapsed_ms for e in events if e.elapsed_ms is not None]
     per_record: dict[str, list[str]] = defaultdict(list)
     for e in events:
@@ -231,6 +302,21 @@ def build_tables(
         effort.append(
             (f"reviewer {n}: wall-clock minutes (sessions)", f"{wall.get(r, 0.0):.1f}")
         )
+        effort.append(
+            (
+                f"reviewer {n}: review minutes (first value shown to session end)",
+                f"{by_session.review_minutes.get(r, 0.0):.1f}",
+            )
+        )
+    effort.append(
+        ("sessions with no answers", str(by_session.sessions_without_answers))
+    )
+    effort.append(
+        (
+            "answers outside any recorded session",
+            str(by_session.answers_outside_sessions),
+        )
+    )
     effort.append(("records reviewed", str(len(per_record))))
     if record_minutes:
         effort.append(
@@ -599,7 +685,11 @@ def render_html(t: QcTables, title: str = "spirotrace QC report") -> str:
         _pairs(t.effort),
         (
             "<p class='note'>Reviewers are numbered; initials are not written here or in share/. "
-            "Wall-clock minutes come from the session files and from first shown to last answer per record.</p>"
+            "Wall-clock minutes come from the session files and from first shown to last answer per record. "
+            "Review minutes run from the first value shown in a session (of those answered in it) to the "
+            "session's end: a session's own start can include the wait for the app to open. A session with no "
+            "answers adds no review minutes. An answer outside "
+            "any recorded session belongs to a session closed without Finish: its time is in neither figure.</p>"
         ),
         "<h2>4. Completeness per variable</h2>",
         _table(*t.completeness),
@@ -673,6 +763,7 @@ FIXED_WORDING: str = (
     "settings hash code version tesseract rspiro absent not used none events reviewers reviewer "
     "answers wall-clock minutes sessions reviewed median per record first shown to last answer "
     "sum of per-answer seconds open disagreements orphan any all resting on an open check "
+    "review minutes first value shown to session end sessions with no answers outside any recorded "
     "not computed near miss agree disagree pattern vs report_pattern pattern_gli pattern_gli_global observations "
     "free_text_derived second OCR kept on confirmation error values"
 )
