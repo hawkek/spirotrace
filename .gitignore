@@ -7,6 +7,8 @@
 reports/
 cache/
 review/
+# the package's own review app is code, not a study's review folder
+!/src/spirotrace/review/
 outputs/
 runs/
 profiles/
