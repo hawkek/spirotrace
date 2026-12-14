@@ -45,6 +45,26 @@ def code_version(package_dir: Path | None = None) -> str:
     return f"{__version__}+g{sha}" if r.returncode == 0 and sha else __version__
 
 
+def stamp_complete(stamp: Mapping[str, Any] | None) -> bool:
+    """False for no stamp and for the marker a write leaves until it has finished."""
+    return stamp is not None and stamp.get("complete", True) is not False
+
+
+def write_incomplete(folder: Path) -> Path:
+    """Mark ``folder`` as being written: replaced by the real stamp at the end.
+
+    The files of a checkpoint are overwritten one by one, so a write that is
+    interrupted leaves new files beside old ones. Without this marker the old
+    stamp vouched for the mixture.
+    """
+    marker = {
+        "complete": False,
+        "store_schema_version": STORE_SCHEMA_VERSION,
+        "written_at": now_iso(),
+    }
+    return write_json(folder / STAMP_FILE, marker, lambda _m: None)
+
+
 def now_iso() -> str:
     """Local wall-clock time with offset, to the second."""
     return datetime.now().astimezone().isoformat(timespec="seconds")

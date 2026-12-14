@@ -81,7 +81,14 @@ def write_outputs(
     stamp_fields: Mapping[str, Any],
     notice: Notice = _no_notice,
     code: str | None = None,
+    *,
+    stamp: bool = True,
 ) -> dict[str, Any]:
+    """Write the five post-review files; with ``stamp`` the stamp too.
+
+    ``spirotrace export`` passes ``stamp=False`` and writes the stamp itself
+    after the dataset views, so the stamp never vouches for a half-made export.
+    """
     from spirotrace.checks import Flag
     from spirotrace.derive import DerivedRow
     from spirotrace.resolve import ResolvedFlag, ResolvedValue
@@ -117,6 +124,7 @@ def write_outputs(
         (f.to_row() for f in derived.flags),
         notice,
     )
-    stamp = make_stamp(stamp_fields, code)
-    write_stamp(folder, stamp, notice)
-    return stamp
+    made = make_stamp(stamp_fields, code)
+    if stamp:
+        write_stamp(folder, made, notice)
+    return made

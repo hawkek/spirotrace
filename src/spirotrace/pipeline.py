@@ -15,7 +15,7 @@ from __future__ import annotations
 import importlib
 import sys
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -44,18 +44,22 @@ from spirotrace.privacy import SHARE_DIR
 from spirotrace.resolve import Resolved, merge_events, resolve_records
 from spirotrace.rspiro import RspiroBridge
 from spirotrace.store import (
+    LOCKED_NOTICE,
     RAW_DIR,
     RawStore,
     ReadRecord,
     StoreError,
     code_version,
+    locked_raw_files,
     raw_stamp_fields,
     read_events,
     read_raw,
     read_sessions,
     read_stamp,
     stamp_matches,
+    write_incomplete,
     write_raw,
+    write_stamp,
 )
 from spirotrace.store.outputs import outputs_stamp_fields, write_outputs
 
@@ -268,6 +272,16 @@ def run_project(
     image_stats = ImageStats() if settings.image.checks else None
     code = code_version()
     cache_dir = project_dir / CACHE_DIR
+    raw_dir = output_folder(project_dir, profile) / RAW_DIR
+    # asked before the reports are read: a file of the store left open in Excel
+    # would otherwise be found out only when the run is over
+    locked = locked_raw_files(raw_dir)
+    if locked:
+        raise PipelineError(
+            f"{', '.join(locked)} in the raw store "
+            f"{'is' if len(locked) == 1 else 'are'} open in another program "
+            "(Excel?): close and run again; nothing was read or changed"
+        )
     used_ids: set[str] = set()
     store = RawStore()
     files = pdf_files(project_dir / REPORTS_DIR)
@@ -355,10 +369,12 @@ def run_project(
         second_ocr=settings.ocr.second_ocr,
         missing_pages=settings.ocr.missing_pages,
     )
-    raw_dir = output_folder(project_dir, profile) / RAW_DIR
     previous = read_stamp(raw_dir)
     notices: list[str] = []
-    stamp = write_raw(raw_dir, store, fields, notices.append, code)
+    try:
+        stamp = write_raw(raw_dir, store, fields, notices.append, code)
+    except StoreError as exc:
+        raise PipelineError(f"the raw store was not written: {exc}") from exc
     result = RunResult(
         store,
         check,
@@ -386,11 +402,23 @@ class ExportResult:
     outputs_dir: Path
     notices: list[str] = field(default_factory=list)
     files: ExportFiles | None = None
+    stale: list[str] = field(default_factory=list)
+    """Why the raw store may not match the settings or the code of this export."""
+    locked: int = 0
+    """Output files that were open elsewhere: their old contents are still in place."""
 
     def summary_lines(self) -> list[str]:
         statuses = Counter(v.status for v in self.resolved.values.values())
         changes = Counter(f.change for f in self.resolved.flags_resolved)
-        out = [
+        out = list(self.stale)
+        if self.locked:
+            out.append(
+                f"NOT UPDATED: {self.locked} output "
+                f"file{' was' if self.locked == 1 else 's were'} open in another "
+                "program and still hold the previous export (named below); close "
+                "and export again"
+            )
+        out += [
             f"events: {self.resolved.events_count} ({len(self.resolved.orphans)} orphan)",
             f"reviewers: {len(self.resolved.reviewers)}",
             f"reviewer disagreements: {len(self.resolved.disagreements)}",
@@ -437,6 +465,12 @@ def export_project(
         raise PipelineError(
             f"no raw store to export: {exc}; run `spirotrace run` first"
         ) from exc
+    except ValueError as exc:
+        # a row that does not parse: its message would quote the cell
+        raise PipelineError(
+            f"the raw store cannot be read ({type(exc).__name__}); "
+            "run `spirotrace run` again"
+        ) from None
     if not store.records:
         # a run that saw no PDFs leaves a store with no records; the files would
         # be written empty and look like a finished export (seen 2 Nov 2026)
@@ -444,14 +478,24 @@ def export_project(
             "the raw store holds no records: nothing to export; put the PDFs in "
             f"{REPORTS_DIR}/ and run `spirotrace run` again"
         )
-    events = read_events(project_dir / REVIEW_DIR, notices.append)
+    # everything is read before anything is written: a reviewer file that cannot
+    # be read must not leave half an export behind
+    try:
+        events = read_events(project_dir / REVIEW_DIR, notices.append)
+        sessions = read_sessions(project_dir / REVIEW_DIR, notices.append)
+    except StoreError as exc:
+        raise PipelineError(f"nothing was exported: {exc}") from exc
     merged = merge_events(events)
     if bridge is None:
         bridge = RspiroBridge.from_settings_path(settings.tools.rscript)
     resolved = resolve_records(store, merged, settings, bridge=bridge)
     derived = derive_records(resolved, settings, bridge=bridge)
     fields = outputs_stamp_fields(store.stamp, events, derived.rspiro_version)
-    write_outputs(out_dir, resolved, derived, fields, notices.append)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    write_incomplete(out_dir)
+    stamp = write_outputs(
+        out_dir, resolved, derived, fields, notices.append, stamp=False
+    )
     files = export_dataset(
         out_dir,
         project_dir / SHARE_DIR,
@@ -459,15 +503,51 @@ def export_project(
         resolved,
         derived,
         events,
-        read_sessions(project_dir / REVIEW_DIR, notices.append),
+        sessions,
         rspiro_version=derived.rspiro_version,
         tesseract_version=str(store.stamp.get("tesseract_version", "")),
         notice=notices.append,
     )
-    result = ExportResult(resolved, derived, out_dir, notices, files)
+    locked = sum(1 for n in notices if LOCKED_NOTICE in n)
+    # the stamp goes last and only on a whole export: it says every file beside
+    # it is from these inputs
+    if not locked:
+        write_stamp(out_dir, stamp, notices.append)
+    result = ExportResult(
+        resolved,
+        derived,
+        out_dir,
+        notices,
+        files,
+        stale_reasons(store.stamp, settings),
+        locked,
+    )
     for line in result.summary_lines():
         say(line)
     return result
+
+
+def stale_reasons(stamp: Mapping[str, Any], settings: Settings) -> list[str]:
+    """Why the raw store may not be what a run would write now (console lines).
+
+    Review and export read the raw store as it is; a store written under other
+    settings or by other code is still read, and the reader is told.
+    """
+    out: list[str] = []
+    written = str(stamp.get("settings_hash", ""))
+    if written and written != settings.settings_hash:
+        out.append(
+            "NOTE: spiro.toml has changed since `spirotrace run`: the raw store and "
+            "its flags are from the old settings; run again to bring them up to date"
+        )
+    by = str(stamp.get("code_version", ""))
+    now = code_version()
+    if by and by != now:
+        out.append(
+            f"NOTE: the code has changed since `spirotrace run` (store written by "
+            f"{by}, this is {now}): run again for the current reading and checks"
+        )
+    return out
 
 
 def mark_ocr_pages(records: Sequence[ReadRecord], pages: Sequence[Page]) -> int:

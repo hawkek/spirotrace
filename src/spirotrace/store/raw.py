@@ -17,8 +17,16 @@ from spirotrace.checks import Flag
 from spirotrace.layouts import ReadingCondition
 from spirotrace.model import Observation, ObservationKey, Page, Record
 
+from . import csvio
 from .csvio import Notice, Row, StoreError, read_rows, write_rows
-from .stamps import make_stamp, read_stamp, write_stamp
+from .stamps import (
+    STAMP_FILE,
+    make_stamp,
+    read_stamp,
+    stamp_complete,
+    write_incomplete,
+    write_stamp,
+)
 
 RAW_DIR = "raw"
 RECORDS_FILE = "records_CONTAINS_DATA.csv"
@@ -108,6 +116,39 @@ def raw_stamp_fields(
     }
 
 
+RAW_FILES: tuple[str, ...] = (
+    RECORDS_FILE,
+    PAGES_FILE,
+    OBSERVATIONS_FILE,
+    CONDITIONS_FILE,
+    FLAGS_FILE,
+)
+
+NOT_COMPLETE = (
+    "the raw store is not complete (a run was interrupted, or one of its files "
+    "was open in another program)"
+)
+
+
+def locked_raw_files(folder: Path) -> list[str]:
+    """The raw-store files in ``folder`` that another program holds open."""
+    return [name for name in (*RAW_FILES, STAMP_FILE) if csvio.is_locked(folder / name)]
+
+
+def _write_whole(
+    path: Path, columns: Sequence[str], rows: Iterable[Mapping[str, str]]
+) -> None:
+    """Write one raw-store file under its own name, or fail.
+
+    A copy beside a locked file is no use here: every reader takes the file
+    with the plain name, and would read the old rows under the new stamp.
+    """
+    written = write_rows(path, columns, rows)
+    if written != path:
+        written.unlink(missing_ok=True)
+        raise StoreError(f"{path.name} is open in another program; nothing was kept")
+
+
 def write_raw(
     folder: Path,
     store: RawStore,
@@ -115,9 +156,22 @@ def write_raw(
     notice: Notice = _no_notice,
     code: str | None = None,
 ) -> dict[str, Any]:
-    """Write the five files and the stamp into ``folder``; returns the stamp."""
+    """Write the five files and the stamp into ``folder``; returns the stamp.
+
+    Raises :class:`StoreError`, before anything is touched, when a file of the
+    store is open in another program. While the files are being written the
+    stamp says the store is not complete, so an interrupted write is refused by
+    :func:`read_raw` instead of being read as old and new files mixed.
+    """
     folder.mkdir(parents=True, exist_ok=True)
-    write_rows(
+    locked = locked_raw_files(folder)
+    if locked:
+        raise StoreError(
+            f"{', '.join(locked)} open in another program (Excel?): close "
+            f"{'it' if len(locked) == 1 else 'them'} and run again"
+        )
+    write_incomplete(folder)
+    _write_whole(
         folder / RECORDS_FILE,
         RECORD_COLUMNS,
         (
@@ -127,26 +181,19 @@ def write_raw(
             }
             for r in store.records
         ),
-        notice,
     )
-    write_rows(
-        folder / PAGES_FILE, Page.COLUMNS, (p.to_row() for p in store.pages), notice
-    )
-    write_rows(
+    _write_whole(folder / PAGES_FILE, Page.COLUMNS, (p.to_row() for p in store.pages))
+    _write_whole(
         folder / OBSERVATIONS_FILE,
         Observation.COLUMNS,
         (o.to_row() for r in store.records for o in r.observations.values()),
-        notice,
     )
-    write_rows(
+    _write_whole(
         folder / CONDITIONS_FILE,
         CONDITION_COLUMNS,
         (condition_row(c) for r in store.records for c in r.conditions),
-        notice,
     )
-    write_rows(
-        folder / FLAGS_FILE, Flag.COLUMNS, (f.to_row() for f in store.flags), notice
-    )
+    _write_whole(folder / FLAGS_FILE, Flag.COLUMNS, (f.to_row() for f in store.flags))
     stamp = make_stamp(stamp_fields, code)
     write_stamp(folder, stamp, notice)
     store.stamp = stamp
@@ -154,7 +201,14 @@ def write_raw(
 
 
 def read_raw(folder: Path, notice: Notice = _no_notice) -> RawStore:
-    """Read the raw store back; raises :class:`StoreError` when a file is missing."""
+    """Read the raw store back.
+
+    Raises :class:`StoreError` when a file is missing, or when the stamp is
+    missing or says a write did not finish.
+    """
+    stamp = read_stamp(folder)
+    if (folder / RECORDS_FILE).is_file() and not stamp_complete(stamp):
+        raise StoreError(NOT_COMPLETE)
     store = RawStore()
     by_id: dict[str, ReadRecord] = {}
     for r in read_rows(folder / RECORDS_FILE, RECORD_COLUMNS, notice):

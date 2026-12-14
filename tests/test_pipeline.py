@@ -384,3 +384,144 @@ def test_a_failed_image_check_marks_the_file_and_the_run_goes_on(
     assert [f.record_id for f in failed] == ["11"]
     assert "image checks or second OCR failed on 1 file" in "\n".join(lines)
     assert (folder / "outputs" / "raw" / "stamp.json").is_file()
+
+
+# --- a store or an export that is not whole ---------------------------------------
+
+
+def test_run_stops_before_reading_when_a_raw_file_is_open_elsewhere(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from spirotrace.store import csvio
+    from spirotrace.store.raw import OBSERVATIONS_FILE
+
+    folder = project(tmp_path)
+    s = load_settings(folder)
+    first = run_project(folder, s, fake_reader)
+    calls: list[str] = []
+
+    def counting(path, *a, **k):
+        calls.append(path.name)
+        return fake_reader(path, *a, **k)
+
+    monkeypatch.setattr(csvio, "is_locked", lambda p: p.name == OBSERVATIONS_FILE)
+    with pytest.raises(PipelineError, match="open in another program"):
+        run_project(folder, s, counting)
+    assert calls == []  # found before the reports were read, not after
+    monkeypatch.undo()
+    back = read_raw(folder / "outputs" / "raw")
+    assert back.stamp == first.store.stamp and len(back.records) == 2
+
+
+def test_export_refuses_a_raw_store_left_half_written(tmp_path: Path) -> None:
+    from spirotrace.store import write_incomplete
+
+    folder = project(tmp_path)
+    s = load_settings(folder)
+    run_project(folder, s, fake_reader)
+    write_incomplete(folder / "outputs" / "raw")  # what an interrupted run leaves
+    with pytest.raises(PipelineError, match="not complete"):
+        export_project(folder, s)
+
+
+def test_export_says_when_the_settings_changed_since_the_run(tmp_path: Path) -> None:
+    folder = project(tmp_path)
+    run_project(folder, load_settings(folder), fake_reader)
+    lines: list[str] = []
+    same = export_project(folder, load_settings(folder), console=lines.append)
+    assert same.stale == [] and not any("NOTE" in x for x in lines)
+    (folder / "spiro.toml").write_text(
+        '[rules]\noff = ["range.outside_typical"]\n', encoding="utf-8"
+    )
+    lines.clear()
+    changed = export_project(folder, load_settings(folder), console=lines.append)
+    assert len(changed.stale) == 1 and "spiro.toml has changed" in lines[0]
+
+
+def test_export_says_when_the_code_changed_since_the_run(
+    tmp_path: Path, monkeypatch
+) -> None:
+    folder = project(tmp_path)
+    s = load_settings(folder)
+    run_project(folder, s, fake_reader)
+    monkeypatch.setattr(pipeline, "code_version", lambda: "9.9.9+later")
+    result = export_project(folder, s)
+    assert len(result.stale) == 1 and "9.9.9+later" in result.stale[0]
+
+
+def _one_event(folder: Path) -> None:
+    back = read_raw(folder / "outputs" / "raw")
+    key = next(iter(back.records[0].observations))
+    append_event(
+        folder / "review",
+        Event(
+            "a" * 32,
+            1,
+            "2026-11-02T10:00:00+13:00",
+            "KH",
+            "11",
+            key.to_string(),
+            "as_read",
+            "",
+        ),
+    )
+
+
+def test_a_reviewer_file_that_cannot_be_read_stops_export_before_it_writes(
+    tmp_path: Path,
+) -> None:
+    folder = project(tmp_path)
+    s = load_settings(folder)
+    run_project(folder, s, fake_reader)
+    _one_event(folder)
+    path = folder / "review" / "events_KH.csv"
+    path.write_text(
+        path.read_text(encoding="utf-8") + "SECRET77,x7,,KH,11\n", encoding="utf-8"
+    )
+    with pytest.raises(PipelineError) as err:
+        export_project(folder, s)
+    message = str(err.value)
+    assert "row 3" in message and "nothing was exported" in message
+    for secret in ("SECRET77", "x7", "KH", "events_KH"):  # no cell, no initials
+        assert secret not in message
+    assert not (folder / "outputs" / RESOLVED_FILE).exists()
+
+
+def test_the_outputs_stamp_is_written_last_and_only_for_a_whole_export(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import json
+
+    from spirotrace.export import DATASET_WIDE_FILE
+
+    folder = project(tmp_path)
+    s = load_settings(folder)
+    run_project(folder, s, fake_reader)
+    stamp = folder / "outputs" / "stamp.json"
+
+    def fails(*a, **k):
+        assert json.loads(stamp.read_text(encoding="utf-8"))["complete"] is False
+        raise RuntimeError("the workbook step failed")
+
+    monkeypatch.setattr(pipeline, "export_dataset", fails)
+    with pytest.raises(RuntimeError):
+        export_project(folder, s)
+    assert json.loads(stamp.read_text(encoding="utf-8"))["complete"] is False
+    monkeypatch.undo()
+    export_project(folder, s)
+    assert "complete" not in json.loads(stamp.read_text(encoding="utf-8"))
+
+    # a dataset file open in Excel: said first, counted, and no stamp vouches for it
+    wide = folder / "outputs" / DATASET_WIDE_FILE
+    original = Path.write_bytes
+
+    def locked(self: Path, data: bytes) -> int:
+        if self == wide:
+            raise PermissionError("open in Excel")
+        return original(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", locked)
+    lines: list[str] = []
+    result = export_project(folder, s, console=lines.append)
+    assert result.locked == 1 and lines[0].startswith("NOT UPDATED: 1 output file")
+    assert json.loads(stamp.read_text(encoding="utf-8"))["complete"] is False

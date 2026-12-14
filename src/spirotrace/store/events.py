@@ -306,12 +306,41 @@ def read_events(review_dir: Path, notice: Notice = _no_notice) -> list[Event]:
         m = EVENT_FILE_RE.match(path.name)
         if m is None:
             continue
-        for r in read_rows(path, Event.COLUMNS, notice):
-            e = Event.from_row(r)
+        # A message here reaches the console, so it names the row and never the
+        # cell: an answer is a value, and the file name holds the initials.
+        rows = _rows_of(path, Event.COLUMNS, "an events file", notice)
+        for n, r in enumerate(rows, 2):
+            try:
+                e = Event.from_row(r)
+            except StoreError:
+                raise  # the schema version is newer than this code: said as it is
+            except ValueError as exc:
+                raise StoreError(
+                    f"an events file in review/: row {n} cannot be read "
+                    f"({type(exc).__name__})"
+                ) from None
             if e.reviewer != m.group(1):
-                raise StoreError(f"{path.name}: event of reviewer {e.reviewer!r}")
+                raise StoreError(
+                    f"an events file in review/: row {n} is by another reviewer "
+                    "than the file name says"
+                )
             out.append(e)
     return out
+
+
+def _rows_of(
+    path: Path, columns: Sequence[str], what: str, notice: Notice
+) -> list[Row]:
+    def said(message: str) -> None:
+        # read_rows names the file; here that would put initials on the console
+        notice(f"{what} in review/{message.removeprefix(path.name)}")
+
+    try:
+        return read_rows(path, columns, said)
+    except StoreError:
+        raise StoreError(
+            f"{what} in review/ cannot be read (a column is missing)"
+        ) from None
 
 
 def read_sessions(review_dir: Path, notice: Notice = _no_notice) -> list[Row]:
@@ -320,7 +349,7 @@ def read_sessions(review_dir: Path, notice: Notice = _no_notice) -> list[Row]:
         return out
     for path in sorted(review_dir.iterdir()):
         if SESSION_FILE_RE.match(path.name):
-            out.extend(read_rows(path, SESSION_COLUMNS, notice))
+            out.extend(_rows_of(path, SESSION_COLUMNS, "a sessions file", notice))
     return out
 
 

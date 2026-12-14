@@ -28,6 +28,7 @@ from .pipeline import (
     load_reader,
     pdf_files,
     run_project,
+    stale_reasons,
 )
 from .privacy import SHARE_DIR
 from .review import core_fields_of, serve_review
@@ -163,7 +164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return run_exit_code(result)
             export = export_project(a.project, settings, profile=a.profile, console=say)
             skipped = export.derived.gli_inputs and not export.derived.rspiro_version
-            return 1 if skipped else 0
+            return 1 if skipped or export.locked or export.stale else 0
         except PipelineError as exc:
             say(str(exc))
             return 2
@@ -211,6 +212,8 @@ def review_command(a, say) -> int:
     if not store.records:
         say("the raw store holds no records: nothing to review")
         return 2
+    for line in stale_reasons(store.stamp, settings):
+        say(line)
     core_fields: tuple[tuple[Parameter, ColumnRole], ...] = ()
     try:
         load_reader(settings, a.project)  # puts templates.dirs on the path
