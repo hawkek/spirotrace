@@ -327,3 +327,60 @@ def test_pdf_files_is_case_insensitive_and_sorted(tmp_path: Path) -> None:
     (tmp_path / "c.txt").write_bytes(b"x")
     assert [p.name for p in pdf_files(tmp_path)] == ["a.pdf", "B.PDF"]
     assert pdf_files(tmp_path / "none") == []
+
+
+# --- one file must not spoil the run ---------------------------------------------
+
+
+def test_the_same_file_under_two_names_is_read_once(tmp_path: Path) -> None:
+    """Two files with the same bytes gave two records with one set of observation
+    keys, and one record's row came out blank with nothing said."""
+    folder = project(tmp_path)
+    same = (folder / "reports" / "11.pdf").read_bytes()
+    (folder / "reports" / "13.pdf").write_bytes(same)
+    lines: list[str] = []
+    result = run_project(
+        folder, load_settings(folder), fake_reader, console=lines.append
+    )
+    assert result.files == 3 and result.duplicate_files == 1
+    by_id = {r.record_id: r for r in result.store.records}
+    assert sorted(by_id) == ["11", "12", "13"]
+    assert by_id["11"].observations and not by_id["13"].observations
+    flags = [f for f in result.store.flags if f.record_id == "13"]
+    assert [f.rule_id for f in flags] == ["input.file_duplicate_content"]
+    assert flags[0].severity.value == "error" and "11" in flags[0].message
+    assert len(result.store.pages) == 2  # the copy's pages are not listed twice
+    assert result.store.file_names[by_id["11"].record.file_hash] == "11.pdf"
+    text = "\n".join(lines)
+    assert "files: 3 (0 could not be read, 1 the same as another file)" in text
+    export = export_project(folder, load_settings(folder))
+    assert len(export.resolved.values) == sum(
+        len(r.observations) for r in result.store.records
+    )
+    assert cli.run_exit_code(result) == 1
+
+
+def test_a_failed_image_check_marks_the_file_and_the_run_goes_on(
+    tmp_path: Path, monkeypatch
+) -> None:
+    folder = project(tmp_path)
+    real = pipeline.image_check_records
+    seen: list[int] = []
+
+    def flaky(records, pages, data, thresholds):
+        seen.append(1)
+        if len(seen) == 1:
+            raise OSError("the page could not be drawn")
+        return real(records, pages, data, thresholds)
+
+    monkeypatch.setattr(pipeline, "image_check_records", flaky)
+    lines: list[str] = []
+    result = run_project(
+        folder, load_settings(folder), fake_reader, console=lines.append
+    )
+    assert len(result.store.records) == 2 and result.stage_failures == 1
+    assert all(r.observations for r in result.store.records)  # the reading is kept
+    failed = [f for f in result.store.flags if f.rule_id == "input.stage_failed"]
+    assert [f.record_id for f in failed] == ["11"]
+    assert "image checks or second OCR failed on 1 file" in "\n".join(lines)
+    assert (folder / "outputs" / "raw" / "stamp.json").is_file()

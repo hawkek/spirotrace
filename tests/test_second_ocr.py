@@ -219,3 +219,18 @@ def load_pdf_bytes(tmp_path: Path, data: bytes):
     p = tmp_path / "one.pdf"
     p.write_bytes(data)
     return load_pdf(p, frozenset(), lambda s: s)
+
+
+def test_a_damaged_cache_file_is_read_as_empty(tmp_path: Path) -> None:
+    """A cache row cut short (an interrupted write) ended the whole run."""
+    from spirotrace.ingest.second_ocr import SECOND_OCR_DIR, SecondOcrCache
+
+    folder = tmp_path / SECOND_OCR_DIR
+    folder.mkdir(parents=True)
+    good = SecondOcrCache(tmp_path, "abc")
+    good.put((1, (1, 2, 3, 4), "5.0", "cfg"), "3.05", 91.0)
+    good.save()
+    path = folder / "abc.csv"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text + "1,7,,\n", encoding="utf-8")
+    assert SecondOcrCache(tmp_path, "abc").rows == {}

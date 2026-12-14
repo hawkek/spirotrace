@@ -146,22 +146,27 @@ class SecondOcrCache:
         self.rows: dict[CacheKey, tuple[str, float | None]] = {}
         self.dirty = False
         if self.path is not None and self.path.is_file():
-            from spirotrace.store import read_rows
+            from spirotrace.store import StoreError, read_rows
 
-            for r in read_rows(self.path, CACHE_COLUMNS):
-                key: CacheKey = (
-                    int(r["page"]),
-                    (
-                        int(r["px_x0"]),
-                        int(r["px_y0"]),
-                        int(r["px_x1"]),
-                        int(r["px_y1"]),
-                    ),
-                    r["tesseract_version"],
-                    r["config"],
-                )
-                conf = float(r["confidence"]) if r["confidence"] else None
-                self.rows[key] = (r["reading"], conf)
+            try:
+                for r in read_rows(self.path, CACHE_COLUMNS):
+                    key: CacheKey = (
+                        int(r["page"]),
+                        (
+                            int(r["px_x0"]),
+                            int(r["px_y0"]),
+                            int(r["px_x1"]),
+                            int(r["px_y1"]),
+                        ),
+                        r["tesseract_version"],
+                        r["config"],
+                    )
+                    conf = float(r["confidence"]) if r["confidence"] else None
+                    self.rows[key] = (r["reading"], conf)
+            except (OSError, StoreError, ValueError, KeyError, TypeError):
+                # a cache cut short by an interrupted write: read the cells again
+                self.rows = {}
+                self.dirty = True
 
     def get(self, key: CacheKey) -> tuple[str, float | None] | None:
         return self.rows.get(key)

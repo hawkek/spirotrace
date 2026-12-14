@@ -157,9 +157,13 @@ def pdf_files(folder: Path) -> list[Path]:
 
 
 def failed_record(
-    path: Path, settings: Settings, used_ids: set[str], why: str
+    path: Path,
+    settings: Settings,
+    used_ids: set[str],
+    why: str,
+    code: str = cond.FILE_UNREADABLE,
 ) -> ReadRecord:
-    """A record for a PDF that could not be read: one input-layer error, nothing else."""
+    """A record for a PDF that was not read: one input-layer error, nothing else."""
     try:
         data = path.read_bytes()
     except OSError:
@@ -169,10 +173,22 @@ def failed_record(
     record_id = unique_record_id(base_record_id(subject_id, file_hash), used_ids)
     record = Record(record_id, file_hash, UNRECOGNISED_LAYOUT, subject_id, (1,))
     rec = ReadRecord(record)
-    rec.conditions.append(
-        ReadingCondition(record_id, None, None, cond.FILE_UNREADABLE, why)
-    )
+    rec.conditions.append(ReadingCondition(record_id, None, None, code, why))
     return rec
+
+
+def stage_failed(records: Sequence[ReadRecord], stage: str, exc: Exception) -> None:
+    """Note on every record of a file that a stage after the reading failed on it."""
+    for rec in records:
+        rec.conditions.append(
+            ReadingCondition(
+                rec.record_id,
+                None,
+                None,
+                cond.PARSER_CRASHED,
+                f"{stage}: {type(exc).__name__}",
+            )
+        )
 
 
 @dataclass(slots=True)
@@ -181,6 +197,8 @@ class RunResult:
     check: CheckRun
     failed_files: int = 0
     files: int = 0
+    duplicate_files: int = 0
+    stage_failures: int = 0
     raw_dir: Path | None = None
     rebuilt: bool = True
     notices: list[str] = field(default_factory=list)
@@ -190,8 +208,11 @@ class RunResult:
     def summary_lines(self) -> list[str]:
         """Counts only: never a record id, a value or a file name."""
         layouts = Counter(r.record.layout for r in self.store.records)
+        read = f"{self.failed_files} could not be read"
+        if self.duplicate_files:
+            read += f", {self.duplicate_files} the same as another file"
         out = [
-            f"files: {self.files} ({self.failed_files} could not be read)",
+            f"files: {self.files} ({read})",
             f"records: {len(self.store.records)}",
             *(f"  {k}: {n}" for k, n in sorted(layouts.items())),
             f"observations: {sum(len(r.observations) for r in self.store.records)}",
@@ -220,6 +241,12 @@ class RunResult:
                 f"second OCR: cells {s.cells} (from cache {s.cached}, read {s.read}), "
                 f"records failed {s.failed_records}"
             )
+        if self.stage_failures:
+            out.append(
+                f"image checks or second OCR failed on {self.stage_failures} "
+                f"file{'' if self.stage_failures == 1 else 's'}: their values are "
+                "kept and each record carries input.stage_failed"
+            )
         out.extend(self.notices)
         return out
 
@@ -244,15 +271,36 @@ def run_project(
     used_ids: set[str] = set()
     store = RawStore()
     files = pdf_files(project_dir / REPORTS_DIR)
-    failed = 0
+    failed = duplicates = stage_failures = 0
+    first_record: dict[str, str] = {}  # file hash -> the first record read from it
     for path in files:
+        data: bytes | None
+        try:
+            data = path.read_bytes()
+        except OSError:
+            data = None  # the reader fails on it below and the file is counted
+        # An observation key starts with the file hash, so the same bytes under a
+        # second name would give a second record sharing every key with the first:
+        # one of the two rows came out blank in the dataset.
+        if data is not None and file_hash_of(data) in first_record:
+            duplicates += 1
+            store.records.append(
+                failed_record(
+                    path,
+                    settings,
+                    used_ids,
+                    f"same content as record {first_record[file_hash_of(data)]}",
+                    cond.FILE_DUPLICATE_CONTENT,
+                )
+            )
+            continue
         try:
             read = reader(path, settings, used_ids, cache_dir=cache_dir)
         except Exception as exc:  # noqa: BLE001 - one bad file must not stop the run
             failed += 1
             rec = failed_record(path, settings, used_ids, f"{type(exc).__name__}")
             store.records.append(rec)
-            store.file_names[rec.record.file_hash] = path.name
+            store.file_names.setdefault(rec.record.file_hash, path.name)
             continue
         store.file_names[read.file_hash] = path.name
         store.pages.extend(read.pages)
@@ -260,23 +308,33 @@ def run_project(
             ReadRecord(r.record, dict(r.observations), list(r.conditions))
             for r in read.records
         ]
+        if own:
+            first_record.setdefault(read.file_hash, own[0].record_id)
+            if data is not None:
+                first_record.setdefault(file_hash_of(data), own[0].record_id)
         mark_ocr_pages(own, read.pages)
-        if image_stats is not None:
-            image_stats.add(
-                image_check_records(
-                    own, read.pages, path.read_bytes(), image_thresholds()
+        # The reading is already made: a page that cannot be drawn or a damaged
+        # cache must cost this file its image checks, not every file its run.
+        try:
+            if image_stats is not None:
+                image_stats.add(
+                    image_check_records(
+                        own, read.pages, path.read_bytes(), image_thresholds()
+                    )
                 )
-            )
-        if ocr_stats is not None and tool is not None:
-            ocr_stats.add(
-                second_read_records(
-                    own,
-                    read.pages,
-                    path.read_bytes(),
-                    tool,
-                    SecondOcrCache(cache_dir, read.file_hash),
+            if ocr_stats is not None and tool is not None:
+                ocr_stats.add(
+                    second_read_records(
+                        own,
+                        read.pages,
+                        path.read_bytes(),
+                        tool,
+                        SecondOcrCache(cache_dir, read.file_hash),
+                    )
                 )
-            )
+        except Exception as exc:  # noqa: BLE001 - see the comment above
+            stage_failures += 1
+            stage_failed(own, "image checks or second OCR", exc)
         store.records.extend(own)
     if bridge is None:
         bridge = RspiroBridge.from_settings_path(settings.tools.rscript)
@@ -306,6 +364,8 @@ def run_project(
         check,
         failed,
         len(files),
+        duplicates,
+        stage_failures,
         raw_dir,
         rebuilt=not stamp_matches(previous, stamp),
         notices=notices,

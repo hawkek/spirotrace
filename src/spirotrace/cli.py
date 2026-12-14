@@ -23,6 +23,7 @@ from .pipeline import (
     REPORTS_DIR,
     REVIEW_DIR,
     PipelineError,
+    RunResult,
     export_project,
     load_reader,
     pdf_files,
@@ -159,7 +160,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result = run_project(
                     a.project, settings, profile=a.profile, console=say
                 )
-                return 1 if result.failed_files or result.check.rules_not_run else 0
+                return run_exit_code(result)
             export = export_project(a.project, settings, profile=a.profile, console=say)
             skipped = export.derived.gli_inputs and not export.derived.rspiro_version
             return 1 if skipped else 0
@@ -170,6 +171,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         return review_command(a, say)
     say(f"spirotrace {__version__}: '{a.command}' is not implemented yet.")
     return 1
+
+
+def run_exit_code(result: RunResult) -> int:
+    """1 when the run finished but something in it needs a look, else 0."""
+    incomplete = (
+        result.failed_files
+        or result.duplicate_files
+        or result.stage_failures
+        or result.check.rules_not_run
+    )
+    return 1 if incomplete else 0
 
 
 def ask_reviewer(say) -> str | None:
