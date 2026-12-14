@@ -177,7 +177,8 @@ treats empty and unreadable differently), and `exclude` produces the
 `session_id`, `reviewer`, `started`, `ended` (wall-clock, ISO 8601) and
 `answers`. The review-minutes endpoint uses wall-clock time (session start to
 end, and per record first shown to last answer), so that it compares with the
-coders' start and end cells; `elapsed_ms` is the per-answer figure.
+coders' start and end cells; `elapsed_ms` is the per-answer figure (per save
+since the worklist of 14 December 2026, section 9: the QC report labels it so).
 
 `review/seen_<initials>.csv` (added 14 December 2026) is appended when the
 reviewer marks as seen a problem that names no value (a record-level flag),
@@ -388,7 +389,8 @@ charts, no script library. Sections, each a table or a chart with its counts:
    the session files, review minutes per reviewer from the first value shown
    in each session to its end (section 3.4, amended), and per record from
    first shown to last answer; the sum
-   of `elapsed_ms` and the median seconds per answer; answers per record; open
+   of `elapsed_ms` and the median seconds per save (one or several answers;
+   amended 14 December 2026); answers per record; open
    disagreements. In `share/` reviewers are numbered (reviewer 1, 2), never
    named by initials.
 4. Completeness per variable (per wide column): applicable, read, confident
