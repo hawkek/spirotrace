@@ -178,6 +178,15 @@ treats empty and unreadable differently), and `exclude` produces the
 end, and per record first shown to last answer), so that it compares with the
 coders' start and end cells; `elapsed_ms` is the per-answer figure.
 
+Amended 14 December 2026: a session's start was stamped before the rules were
+rerun over the answers so far, which with R took minutes, so session start to
+end overstated review time. The QC report keeps that figure and adds review
+minutes from the first value shown in a session (of those answered in it, and
+never before the session's own start) to the session's end; a session with no
+answers adds none. It also counts the answers that no session row covers (a
+session closed without Finish writes no row). The session and event files are
+unchanged.
+
 ### 3.5 Outputs (checkpoint 4), `outputs/`
 
 | File | One row per | Columns |
@@ -365,7 +374,9 @@ charts, no script library. Sections, each a table or a chart with its counts:
    correction yield among reviewed flags (answered, value changed, kept,
    unreadable), labelled as yield, never accuracy.
 3. Review effort: events per reviewer; wall-clock minutes per reviewer from
-   the session files and per record from first shown to last answer; the sum
+   the session files, review minutes per reviewer from the first value shown
+   in each session to its end (section 3.4, amended), and per record from
+   first shown to last answer; the sum
    of `elapsed_ms` and the median seconds per answer; answers per record; open
    disagreements. In `share/` reviewers are numbered (reviewer 1, 2), never
    named by initials.

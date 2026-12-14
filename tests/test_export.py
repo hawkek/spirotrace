@@ -4,6 +4,7 @@ end-to-end export through the pipeline with the share/ files guarded."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from checks_helpers import P, R, cells, run
@@ -30,6 +31,7 @@ from spirotrace.export import (
     strip_box_svg,
     summary_lines,
 )
+from spirotrace.export.qc_report import session_effort
 from spirotrace.model import ObservationKey, Page, TextSource
 from spirotrace.privacy import MASK, QC_SUMMARY_FILE, VARIABLE_SUMMARY_FILE
 from spirotrace.resolve import merge_events, resolve_records
@@ -369,6 +371,13 @@ def test_qc_tables_and_html(tmp_path: Path) -> None:
         effort["reviewer 1: answers"] == "2"
         and effort["reviewer 1: wall-clock minutes (sessions)"] == "30.0"
     )
+    # the first answered value was shown at 10:01: review time runs from there
+    assert (
+        effort["reviewer 1: review minutes (first value shown to session end)"]
+        == "29.0"
+    )
+    assert effort["sessions with no answers"] == "0"
+    assert effort["answers outside any recorded session"] == "0"
     assert "KH" not in str(t.effort)
     comp = {(r["variable"], r["layout"]): r for r in t.completeness[1]}
     assert comp[("FVC_z", LAYOUT)]["n_corrected"] == "1"
@@ -380,6 +389,61 @@ def test_qc_tables_and_html(tmp_path: Path) -> None:
     lines = summary_lines(t)
     assert any(line.startswith("records: 1") for line in lines)
     assert not any("3.05" in line or "KH" in line for line in lines)
+
+
+def at(seq, shown, answered, reviewer="KH", source="app"):
+    day = "2026-11-02T"
+    return replace(
+        ev(seq, "as_read", reviewer=reviewer),
+        shown_at=f"{day}{shown}+13:00" if shown else "",
+        time=f"{day}{answered}+13:00",
+        source=source,
+    )
+
+
+def session(reviewer, started, ended):
+    day = "2026-11-02T"
+    return {
+        "session_id": f"{reviewer}{started}",
+        "reviewer": reviewer,
+        "started": f"{day}{started}+13:00",
+        "ended": f"{day}{ended}+13:00",
+        "answers": "",
+    }
+
+
+def test_review_minutes_run_from_the_first_value_shown_in_a_session() -> None:
+    # a session's own start can lie minutes before the queue was on screen (the
+    # app was still opening): that wait is not review time
+    events = [
+        at(1, "09:15:00", "09:16:00"),
+        at(2, "09:20:00", "09:21:00"),
+        at(3, "11:00:30", "11:01:00"),
+        at(4, "", "13:00:00"),  # its session wrote no row (the window was closed)
+        at(5, "", "14:00:00", source="sheet"),  # not an answer given in the app
+        at(6, "14:50:00", "15:05:00"),  # shown in a tab left open from before
+        at(7, "09:02:00", "09:03:00", reviewer="AB"),
+    ]
+    sessions = [
+        session("KH", "09:00:00", "10:00:00"),  # 45 minutes from 09:15
+        session("KH", "11:00:00", "11:30:00"),  # 29.5
+        session("KH", "12:00:00", "12:10:00"),  # no answers: none
+        session("KH", "15:00:00", "15:20:00"),  # 20: never before its own start
+        session("AB", "09:00:00", "09:10:00"),  # 8, and KH's answers are not AB's
+    ]
+    effort = session_effort(events, sessions)
+    assert effort.review_minutes == {"KH": 94.5, "AB": 8.0}
+    assert effort.sessions_without_answers == 1
+    assert effort.answers_outside_sessions == 1
+
+
+def test_an_answer_without_its_shown_time_counts_from_the_answer() -> None:
+    events = [at(1, "", "09:30:00"), at(2, "09:40:00", "09:45:00")]
+    effort = session_effort(events, [session("KH", "09:00:00", "10:00:00")])
+    assert effort.review_minutes == {"KH": 30.0}
+    # a session row that cannot be read as times is left out, as before
+    bad = {**session("KH", "09:00:00", "10:00:00"), "ended": "soon"}
+    assert session_effort(events, [bad]).review_minutes == {}
 
 
 def test_strip_box_svg_handles_one_value_and_many() -> None:
