@@ -442,7 +442,10 @@ reader declares none. `note` and `confirm` flags are never queued.
 **Snippet.** `GET /snippet?record=..&key=..` renders the page at 300 dpi on
 demand (one render at a time, the last few pages kept in memory) and crops
 the bbox with a margin of 1.5 times the cell height; `GET /page` gives the
-whole page with the value boxed. Both are served as PNG from memory. Requests
+whole page with the value boxed. Both are served as PNG from memory. A value
+the reader did not find on the page (`not_on_page`), or one with no box, opens
+on the whole page, since there is nothing to crop: the reviewer reads the
+value there and types it in (14 December 2026). Requests
 are accepted only with a `Host` header of 127.0.0.1 or localhost, as the old
 tool did.
 

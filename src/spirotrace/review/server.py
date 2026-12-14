@@ -441,12 +441,22 @@ class ReviewService:
         return _png(crop)
 
     def page_png(self, record_id: str, key_string: str) -> bytes:
-        """The whole page, scaled down, with the cell boxed."""
-        img, (x0, y0, x1, y1) = self._cell_box(record_id, key_string)
-        page = img.copy()
-        ImageDraw.Draw(page).rectangle(
-            (x0 - 6, y0 - 6, x1 + 6, y1 + 6), outline=BOX_COLOUR, width=6
-        )
+        """The whole page, scaled down, with the cell boxed.
+
+        A value with no box (one the reader did not find on the page, say) gets
+        the page with nothing drawn on it: the reviewer reads it there and types
+        it in.
+        """
+        rec, key = self._lookup(record_id, key_string)
+        if box_source(rec, key) is None:
+            img, _page = self._page_image(key.file_hash, key.page)
+            page = img.copy()
+        else:
+            img, (x0, y0, x1, y1) = self._cell_box(record_id, key_string)
+            page = img.copy()
+            ImageDraw.Draw(page).rectangle(
+                (x0 - 6, y0 - 6, x1 + 6, y1 + 6), outline=BOX_COLOUR, width=6
+            )
         w, h = page.size
         if w > PAGE_VIEW_WIDTH:
             page = page.resize((PAGE_VIEW_WIDTH, int(h * PAGE_VIEW_WIDTH / w)))

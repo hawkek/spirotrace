@@ -914,3 +914,40 @@ def test_server_serves_the_values_and_a_browsed_list(served) -> None:
         assert err.value.code == 400
     html = client.get("/").read().decode("utf-8")
     assert 'id="browse"' in html
+
+
+def test_a_value_not_found_on_the_page_is_shown_on_the_whole_page_and_answered(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from spirotrace.layouts import build_observation
+
+    folder, store = ran_project(tmp_path)
+    rec = store.records[0]
+    boxed = next(o for o in rec.observations.values() if o.bbox is not None)
+    # the reader's place for a finding it did not find: no text, no box
+    k = replace(
+        boxed.key, parameter=P.INTERPRETATION_SPIROMETRY, column_role=R.MEASURED
+    )
+    rec.observations[k] = build_observation(
+        k, rec.record_id, 1, "", None, not_on_page=True
+    ).observation
+    svc = ReviewService(folder, load_settings(folder), store, "KH")
+    wanted = (P.INTERPRETATION_SPIROMETRY, R.MEASURED)
+    (it,) = [i for i in svc.items(browse=wanted) if i["record_id"] == rec.record_id]
+    assert it["value_state"] == "not_on_page" and not it["has_image"]
+    # there is no box to cut out, so the whole page is the picture
+    whole = svc.page_png(rec.record_id, k.to_string())
+    assert whole[:4] == b"\x89PNG"
+    assert whole != svc.page_png(rec.record_id, boxed.key.to_string())
+    with pytest.raises(ReviewError, match="no box"):
+        svc.snippet_png(rec.record_id, k.to_string())
+    # what the reviewer reads on the page is typed in like any other answer
+    out = svc.answer({"record_id": rec.record_id, "key": it["key"], "answer": "normal"})
+    assert out["ok"] and out["action"] == "typed"
+    (it,) = [i for i in svc.items(browse=wanted) if i["record_id"] == rec.record_id]
+    assert it["answered"] and it["mine"]["value"] == "normal"
+    # the page asks for the whole page for such a value
+    html = review_server.page_html()
+    assert 'it.value_state === "not_on_page"' in html

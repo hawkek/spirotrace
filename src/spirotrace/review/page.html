@@ -229,14 +229,15 @@
       it.others.map(function (e) { return esc(e.reviewer) + " · " + esc(describe(e)); }).join("; ") + "</div>" : "";
     $("mine").innerHTML = it.mine ? '<div class="mine">your answer: ' + esc(describe(it.mine)) + "</div>" : "";
     var img = $("snippet");
-    if (it.has_image) {
-      var src = ($("image").classList.contains("page") ? "/page" : "/snippet") +
-        "?record=" + encodeURIComponent(it.record_id) + "&key=" + encodeURIComponent(it.key) + "&t=" + Date.now();
-      img.src = src;
-      $("imageNote").textContent = it.borrowed_box ? "this value has no box of its own: the comments block of its page is shown" : "";
-    } else {
-      img.removeAttribute("src"); $("imageNote").textContent = "no box on the page for this cell";
-    }
+    // a value the reader did not find, or one with no box, has nothing to cut out:
+    // the whole page is shown (click or Alt+P fits it to the window)
+    var notFound = it.value_state === "not_on_page";
+    var whole = notFound || !it.has_image;
+    img.src = (whole || $("image").classList.contains("page") ? "/page" : "/snippet") +
+      "?record=" + encodeURIComponent(it.record_id) + "&key=" + encodeURIComponent(it.key) + "&t=" + Date.now();
+    $("imageNote").textContent = notFound ? "the reader did not find this value: the whole page is shown, type what the page says" :
+      whole ? "no box on the page for this cell: the whole page is shown" :
+      it.borrowed_box ? "this value has no box of its own: the comments block of its page is shown" : "";
     $("answer").value = ""; $("answer").focus();
     message("", "");
     shownAt = new Date(); shownMs = Date.now();
