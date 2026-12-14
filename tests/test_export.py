@@ -615,18 +615,18 @@ def test_yield_counts_a_correction_to_any_value_the_flag_names() -> None:
     """FEV1 above FVC names both; the reviewer corrects FVC, the second. Yield
     looked at the first value only and read 0 %."""
     spec = {**SPEC, (P.FVC, R.PRE): "2.70", (P.FEV1_FVC, R.PRE): "113"}
-    fvc = key(P.FVC, R.PRE)
+    second = key(P.FVC, R.PRE)
     store, *_ = pipeline_objects((), spec)
     rule = next(
-        f.rule_id for f in store.flags if len(f.keys) > 1 and f.keys[0] != fvc
-        and fvc in f.keys
+        f.rule_id for f in store.flags if len(f.keys) > 1 and f.keys[0] != second
+        and second in f.keys
     )  # fmt: skip
-    _, t = tables_of([ev(1, "typed", "3.70", fvc)], spec)
+    _, t = tables_of([ev(1, "typed", "3.70", second)], spec)
     row = {r["rule_id"]: r for r in t.flags_by_rule[1]}[rule]
     assert (row["answered"], row["value_changed"], row["kept"]) == ("1", "1", "0")
     assert row["yield_pct"] == "100"
     # confirmed as read on one value and nothing changed: kept
-    _, t = tables_of([ev(1, "as_read", "", fvc)], spec)
+    _, t = tables_of([ev(1, "as_read", "", second)], spec)
     row = {r["rule_id"]: r for r in t.flags_by_rule[1]}[rule]
     assert (row["value_changed"], row["kept"]) == ("0", "1")
 

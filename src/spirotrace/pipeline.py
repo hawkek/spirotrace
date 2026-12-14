@@ -415,8 +415,8 @@ class ExportResult:
             out.append(
                 f"NOT UPDATED: {self.locked} output "
                 f"file{' was' if self.locked == 1 else 's were'} open in another "
-                "program and still hold the previous export (named below); close "
-                "and export again"
+                f"program and still hold{'s' if self.locked == 1 else ''} the "
+                "previous export (named below); close and export again"
             )
         aside = len(self.resolved.stale)
         events = self.resolved.events_count + aside
