@@ -315,6 +315,24 @@ def test_report_pattern_from_whole_text() -> None:
     )
 
 
+@pytest.mark.parametrize("answer", ["exclude", "not_readable"])
+def test_report_pattern_is_not_read_from_text_the_reviewer_set_aside(answer) -> None:
+    """Comments excluded or marked not readable still gave the stated pattern."""
+    spec = {
+        **NORMAL,
+        (P.TECHNICAL_COMMENTS, R.MEASURED): "Spirometry is within normal limits.",
+    }
+    k = ObservationKey(HASH, 1, "layout_x", P.TECHNICAL_COMMENTS, R.MEASURED, 1)
+    event = Event(
+        f"{1:032x}", 1, "2026-11-02T10:01:00+13:00", "KH", "11", k.to_string(),
+        answer, "", note="not this patient" if answer == "exclude" else "",
+    )  # fmt: skip
+    used = by_name(derive(spec)[0])["report_pattern"]
+    assert used.value == "normal" and k in used.inputs
+    d = by_name(derive(spec, [event])[0])["report_pattern"]
+    assert d.value == "" and d.basis == ""
+
+
 def test_grades_prefer_the_session_quality_line() -> None:
     spec = {
         **NORMAL,

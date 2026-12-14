@@ -132,20 +132,38 @@ def in_wide_table(key: ObservationKey) -> bool:
 
 
 def format_value(rv: ResolvedValue) -> str:
-    """The resolved value as the dataset prints it: ratios as three-decimal fractions,
-    other numbers as read (no trailing zeros added or lost beyond the float), text as
-    is except the ``ONE_LETTER_CASE`` categories."""
+    """The resolved value as the dataset prints it: ratios as fractions with at least
+    three decimals, other numbers as the float that was read (a printed trailing
+    zero is not kept: ``raw_text`` in the long file has the printed form), text
+    as is except the ``ONE_LETTER_CASE`` categories."""
     r = rv.resolved
     if r.value_state is not ValueState.VALUE:
         return ""
     if r.parsed_value is not None:
+        text = number_text(r.parsed_value)
         if rv.key.parameter in RATIO_PARAMETERS and rv.key.column_role in VALUE_ROLES:
-            return f"{r.parsed_value:.3f}"
-        return f"{r.parsed_value:g}"
+            # at least three decimals, and more when the report printed more
+            # (71.25 % is 0.7125, which three decimals would round up to 0.713)
+            whole, _, decimals = text.partition(".")
+            return f"{whole}.{decimals.ljust(3, '0')}"
+        return text
     text = r.parsed_text or ""
     if rv.key.parameter in ONE_LETTER_CASE:
         return text[:1].upper() + text[1:].lower()
     return text
+
+
+def number_text(value: float) -> str:
+    """``value`` in plain digits: every digit that was read, no exponent.
+
+    Ten significant digits is more than any report prints and removes the
+    noise a float division leaves (82 / 100); ``%g`` kept six and wrote large
+    and small numbers as exponents.
+    """
+    text = f"{value:.10g}"
+    if "e" in text or "E" in text:
+        text = f"{value:.12f}".rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
 
 
 def blank_reason(rv: ResolvedValue) -> str:
@@ -159,7 +177,7 @@ def blank_reason(rv: ResolvedValue) -> str:
     return ""
 
 
-def _first_page(
+def first_page(
     values: Mapping[ObservationKey, ResolvedValue],
 ) -> dict[tuple[str, str], ResolvedValue]:
     """One value per (record, column): the first page's reading when a header field was
@@ -193,7 +211,7 @@ def build_dataset(store: RawStore, resolved: Resolved, derived: DeriveRun) -> Da
     """Build every view from the resolved values and the derived rows."""
     layout_of = {r.record_id: r.record.layout for r in store.records}
     pages_of = {r.record_id: r.record.pages for r in store.records}
-    first = _first_page(resolved.values)
+    first = first_page(resolved.values)
     columns: dict[str, ObservationKey] = {}
     units: dict[str, str] = {}
     for (_rid, name), rv in first.items():
