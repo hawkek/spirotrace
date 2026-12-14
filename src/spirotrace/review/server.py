@@ -44,7 +44,7 @@ from urllib.parse import parse_qs, urlsplit
 from PIL import Image, ImageDraw, ImageFont
 
 from spirotrace import __version__
-from spirotrace.checks import Flag
+from spirotrace.checks import Flag, Severity
 from spirotrace.config import Settings
 from spirotrace.derive import derive_records
 from spirotrace.ingest import render_page
@@ -57,7 +57,13 @@ from spirotrace.model import (
     Parameter,
     ValueState,
 )
-from spirotrace.resolve import Resolved, apply_event, merge_events, resolve_records
+from spirotrace.resolve import (
+    Resolved,
+    apply_event,
+    live_events,
+    merge_events,
+    resolve_records,
+)
 from spirotrace.rspiro import RspiroBridge
 from spirotrace.store import (
     Event,
@@ -147,6 +153,7 @@ class ReviewService:
     answers: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _render_lock: threading.Lock = field(default_factory=threading.Lock)
+    stale: list[Event] = field(default_factory=list)
     _in_flight: set[str] = field(default_factory=set)
     _pages: OrderedDict[tuple[str, int], Image.Image] = field(
         default_factory=OrderedDict
@@ -159,7 +166,11 @@ class ReviewService:
         self.reviewer = reviewer_as_written(
             self.project_dir / REVIEW_DIR, self.reviewer
         )
-        self.events = read_events(self.project_dir / REVIEW_DIR)
+        # an answer that accepted a reading the store no longer holds is as if
+        # not given: its value is open again (the event stays in its file)
+        self.events, self.stale = live_events(
+            read_events(self.project_dir / REVIEW_DIR), self.store
+        )
         self.seen = {
             r["issue_id"]
             for r in read_seen(
@@ -167,6 +178,12 @@ class ReviewService:
             )
             if r["reviewer"] == self.reviewer
         }
+        if self.stale:
+            n = len(self.stale)
+            (self.notice or (lambda _m: None))(
+                f"{n} earlier answer{'' if n == 1 else 's'} set aside: the value "
+                "was read differently after the answer, so it is open again"
+            )
         merged = merge_events(self.events)
         if merged.count == 0:
             self.open_flags = raw_open_flags(self.store)
@@ -188,17 +205,13 @@ class ReviewService:
                 r.record_id: resolved.open_flags(r.record_id)
                 for r in self.store.records
             }
-            if self.bridge is None or resolved.check.rules_not_run:
-                # no R, or R failed: the gli flags were not rerun, so the raw
-                # run's stand (a failed run must not read as flags cleared)
-                raw = raw_open_flags(self.store)
-                for rid, flags in self.open_flags.items():
-                    flags.extend(f for f in raw.get(rid, ()) if f.layer == "gli")
-                if self.bridge is not None:
-                    say(
-                        f"rspiro did not run ({resolved.check.not_run_reason}): "
-                        "gli flags kept as run"
-                    )
+            # no R, or R failed: the gli flags were not rerun, and resolve keeps
+            # the raw run's standing (a failed run must not read as flags cleared)
+            if self.bridge is not None and resolved.check.rules_not_run:
+                say(
+                    f"rspiro did not run ({resolved.check.not_run_reason}): "
+                    "gli flags kept as run"
+                )
         self._derive(resolved)
         # review time starts when the queue is ready, not while R recalculates
         self.started = now_iso()
@@ -527,8 +540,20 @@ class ReviewService:
         with self._lock:
             merged = merge_events(self.events)
             previous = list(self.open_flags.get(record_id, ()))
+        # without R for this rerun the record's gli flags stand as they last were
+        # (open ones as kept below, confirmations as run), not as the raw run's
+        carry = [f for f in previous if f.layer == "gli"] + [
+            f
+            for f in self.store.flags
+            if f.record_id == record_id and f.severity is Severity.CONFIRM
+        ]
         resolved = resolve_records(
-            self.store, merged, self.settings, bridge=bridge, record_ids=[record_id]
+            self.store,
+            merged,
+            self.settings,
+            bridge=bridge,
+            record_ids=[record_id],
+            carry=carry,
         )
         # the gli rules did not run when no bridge was asked for or R failed
         gli_not_run = bridge is None or bool(resolved.check.rules_not_run)

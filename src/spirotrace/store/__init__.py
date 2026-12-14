@@ -6,10 +6,12 @@ alongside when locked, never renamed over. A stale checkpoint is rebuilt.
 """
 
 from .csvio import (
+    LOCKED_NOTICE,
     Notice,
     Row,
     StoreError,
     alongside,
+    is_locked,
     read_json,
     read_rows,
     read_text,
@@ -47,6 +49,7 @@ from .raw import (
     RECORDS_FILE,
     RawStore,
     ReadRecord,
+    locked_raw_files,
     raw_stamp_fields,
     read_raw,
     write_raw,
@@ -58,7 +61,9 @@ from .stamps import (
     make_stamp,
     now_iso,
     read_stamp,
+    stamp_complete,
     stamp_matches,
+    write_incomplete,
     write_stamp,
 )
 
@@ -67,6 +72,7 @@ __all__ = [
     "CONDITIONS_FILE",
     "EVENT_SCHEMA_VERSION",
     "FLAGS_FILE",
+    "LOCKED_NOTICE",
     "OBSERVATIONS_FILE",
     "PAGES_FILE",
     "RAW_DIR",
@@ -89,6 +95,8 @@ __all__ = [
     "append_session",
     "code_version",
     "events_path",
+    "is_locked",
+    "locked_raw_files",
     "make_stamp",
     "new_event_id",
     "next_sequence",
@@ -105,8 +113,10 @@ __all__ = [
     "reviewer_as_written",
     "seen_path",
     "sessions_path",
+    "stamp_complete",
     "stamp_matches",
     "write_bytes",
+    "write_incomplete",
     "write_json",
     "write_raw",
     "write_rows",

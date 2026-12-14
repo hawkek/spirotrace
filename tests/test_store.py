@@ -32,7 +32,12 @@ from spirotrace.store import (
     write_raw,
     write_rows,
 )
-from spirotrace.store.raw import FLAGS_FILE, OBSERVATIONS_FILE, RECORDS_FILE
+from spirotrace.store.raw import (
+    FLAGS_FILE,
+    OBSERVATIONS_FILE,
+    RAW_FILES,
+    RECORDS_FILE,
+)
 
 HASH = "ab" * 32
 
@@ -231,3 +236,58 @@ def test_stamp_json_is_sorted_and_ascii(tmp_path: Path) -> None:
     write_raw(tmp_path, a_store(), fields(), code="x")
     data = json.loads((tmp_path / "stamp.json").read_text(encoding="utf-8"))
     assert data["store_schema_version"] == 1 and data["file_hashes"] == [HASH]
+
+
+# --- a store that is not whole is never read ------------------------------------------
+
+
+def test_a_locked_raw_file_stops_the_write_and_keeps_the_old_store(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """With the observations file open in Excel the new rows went to a copy beside
+    it under a new stamp, and review and export read the old file as current."""
+    from spirotrace.store import csvio
+
+    store = a_store()
+    first = write_raw(tmp_path, store, fields(), code="x")
+    monkeypatch.setattr(csvio, "is_locked", lambda p: p.name == OBSERVATIONS_FILE)
+    with pytest.raises(StoreError, match="open in another program"):
+        write_raw(tmp_path, store, fields(), code="y")
+    monkeypatch.undo()
+    assert read_raw(tmp_path).stamp == first  # the old store is whole and readable
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        [*RAW_FILES, "stamp.json"]
+    )
+
+
+def test_an_interrupted_write_leaves_a_store_that_is_refused(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from spirotrace.store import raw
+
+    store = a_store()
+    write_raw(tmp_path, store, fields(), code="x")
+    real = raw.write_rows
+    calls: list[str] = []
+
+    def stops(path, *a, **k):
+        calls.append(path.name)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(raw, "write_rows", stops)
+    with pytest.raises(KeyboardInterrupt):
+        write_raw(tmp_path, store, fields(), code="x")
+    monkeypatch.undo()
+    with pytest.raises(StoreError, match="not complete"):
+        read_raw(tmp_path)
+    write_raw(tmp_path, store, fields(), code="x")  # a whole run mends it
+    assert read_raw(tmp_path).records
+
+
+def test_a_raw_store_without_a_stamp_is_refused(tmp_path: Path) -> None:
+    write_raw(tmp_path, a_store(), fields(), code="x")
+    (tmp_path / "stamp.json").unlink()
+    with pytest.raises(StoreError, match="not complete"):
+        read_raw(tmp_path)

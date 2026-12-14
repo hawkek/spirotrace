@@ -15,7 +15,7 @@ from __future__ import annotations
 import importlib
 import sys
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -41,21 +41,25 @@ from spirotrace.layouts import (
 from spirotrace.layouts import conditions as cond
 from spirotrace.model import Page, ReadMethod, Record, TextSource
 from spirotrace.privacy import SHARE_DIR
-from spirotrace.resolve import Resolved, merge_events, resolve_records
+from spirotrace.resolve import Resolved, live_events, merge_events, resolve_records
 from spirotrace.rspiro import RspiroBridge
 from spirotrace.store import (
+    LOCKED_NOTICE,
     RAW_DIR,
     RawStore,
     ReadRecord,
     StoreError,
     code_version,
+    locked_raw_files,
     raw_stamp_fields,
     read_events,
     read_raw,
     read_sessions,
     read_stamp,
     stamp_matches,
+    write_incomplete,
     write_raw,
+    write_stamp,
 )
 from spirotrace.store.outputs import outputs_stamp_fields, write_outputs
 
@@ -157,9 +161,13 @@ def pdf_files(folder: Path) -> list[Path]:
 
 
 def failed_record(
-    path: Path, settings: Settings, used_ids: set[str], why: str
+    path: Path,
+    settings: Settings,
+    used_ids: set[str],
+    why: str,
+    code: str = cond.FILE_UNREADABLE,
 ) -> ReadRecord:
-    """A record for a PDF that could not be read: one input-layer error, nothing else."""
+    """A record for a PDF that was not read: one input-layer error, nothing else."""
     try:
         data = path.read_bytes()
     except OSError:
@@ -169,10 +177,22 @@ def failed_record(
     record_id = unique_record_id(base_record_id(subject_id, file_hash), used_ids)
     record = Record(record_id, file_hash, UNRECOGNISED_LAYOUT, subject_id, (1,))
     rec = ReadRecord(record)
-    rec.conditions.append(
-        ReadingCondition(record_id, None, None, cond.FILE_UNREADABLE, why)
-    )
+    rec.conditions.append(ReadingCondition(record_id, None, None, code, why))
     return rec
+
+
+def stage_failed(records: Sequence[ReadRecord], stage: str, exc: Exception) -> None:
+    """Note on every record of a file that a stage after the reading failed on it."""
+    for rec in records:
+        rec.conditions.append(
+            ReadingCondition(
+                rec.record_id,
+                None,
+                None,
+                cond.PARSER_CRASHED,
+                f"{stage}: {type(exc).__name__}",
+            )
+        )
 
 
 @dataclass(slots=True)
@@ -181,6 +201,8 @@ class RunResult:
     check: CheckRun
     failed_files: int = 0
     files: int = 0
+    duplicate_files: int = 0
+    stage_failures: int = 0
     raw_dir: Path | None = None
     rebuilt: bool = True
     notices: list[str] = field(default_factory=list)
@@ -190,8 +212,11 @@ class RunResult:
     def summary_lines(self) -> list[str]:
         """Counts only: never a record id, a value or a file name."""
         layouts = Counter(r.record.layout for r in self.store.records)
+        read = f"{self.failed_files} could not be read"
+        if self.duplicate_files:
+            read += f", {self.duplicate_files} the same as another file"
         out = [
-            f"files: {self.files} ({self.failed_files} could not be read)",
+            f"files: {self.files} ({read})",
             f"records: {len(self.store.records)}",
             *(f"  {k}: {n}" for k, n in sorted(layouts.items())),
             f"observations: {sum(len(r.observations) for r in self.store.records)}",
@@ -220,6 +245,12 @@ class RunResult:
                 f"second OCR: cells {s.cells} (from cache {s.cached}, read {s.read}), "
                 f"records failed {s.failed_records}"
             )
+        if self.stage_failures:
+            out.append(
+                f"image checks or second OCR failed on {self.stage_failures} "
+                f"file{'' if self.stage_failures == 1 else 's'}: their values are "
+                "kept and each record carries input.stage_failed"
+            )
         out.extend(self.notices)
         return out
 
@@ -241,18 +272,49 @@ def run_project(
     image_stats = ImageStats() if settings.image.checks else None
     code = code_version()
     cache_dir = project_dir / CACHE_DIR
+    raw_dir = output_folder(project_dir, profile) / RAW_DIR
+    # asked before the reports are read: a file of the store left open in Excel
+    # would otherwise be found out only when the run is over
+    locked = locked_raw_files(raw_dir)
+    if locked:
+        raise PipelineError(
+            f"{', '.join(locked)} in the raw store "
+            f"{'is' if len(locked) == 1 else 'are'} open in another program "
+            "(Excel?): close and run again; nothing was read or changed"
+        )
     used_ids: set[str] = set()
     store = RawStore()
     files = pdf_files(project_dir / REPORTS_DIR)
-    failed = 0
+    failed = duplicates = stage_failures = 0
+    first_record: dict[str, str] = {}  # file hash -> the first record read from it
     for path in files:
+        data: bytes | None
+        try:
+            data = path.read_bytes()
+        except OSError:
+            data = None  # the reader fails on it below and the file is counted
+        # An observation key starts with the file hash, so the same bytes under a
+        # second name would give a second record sharing every key with the first:
+        # one of the two rows came out blank in the dataset.
+        if data is not None and file_hash_of(data) in first_record:
+            duplicates += 1
+            store.records.append(
+                failed_record(
+                    path,
+                    settings,
+                    used_ids,
+                    f"same content as record {first_record[file_hash_of(data)]}",
+                    cond.FILE_DUPLICATE_CONTENT,
+                )
+            )
+            continue
         try:
             read = reader(path, settings, used_ids, cache_dir=cache_dir)
         except Exception as exc:  # noqa: BLE001 - one bad file must not stop the run
             failed += 1
             rec = failed_record(path, settings, used_ids, f"{type(exc).__name__}")
             store.records.append(rec)
-            store.file_names[rec.record.file_hash] = path.name
+            store.file_names.setdefault(rec.record.file_hash, path.name)
             continue
         store.file_names[read.file_hash] = path.name
         store.pages.extend(read.pages)
@@ -260,23 +322,33 @@ def run_project(
             ReadRecord(r.record, dict(r.observations), list(r.conditions))
             for r in read.records
         ]
+        if own:
+            first_record.setdefault(read.file_hash, own[0].record_id)
+            if data is not None:
+                first_record.setdefault(file_hash_of(data), own[0].record_id)
         mark_ocr_pages(own, read.pages)
-        if image_stats is not None:
-            image_stats.add(
-                image_check_records(
-                    own, read.pages, path.read_bytes(), image_thresholds()
+        # The reading is already made: a page that cannot be drawn or a damaged
+        # cache must cost this file its image checks, not every file its run.
+        try:
+            if image_stats is not None:
+                image_stats.add(
+                    image_check_records(
+                        own, read.pages, path.read_bytes(), image_thresholds()
+                    )
                 )
-            )
-        if ocr_stats is not None and tool is not None:
-            ocr_stats.add(
-                second_read_records(
-                    own,
-                    read.pages,
-                    path.read_bytes(),
-                    tool,
-                    SecondOcrCache(cache_dir, read.file_hash),
+            if ocr_stats is not None and tool is not None:
+                ocr_stats.add(
+                    second_read_records(
+                        own,
+                        read.pages,
+                        path.read_bytes(),
+                        tool,
+                        SecondOcrCache(cache_dir, read.file_hash),
+                    )
                 )
-            )
+        except Exception as exc:  # noqa: BLE001 - see the comment above
+            stage_failures += 1
+            stage_failed(own, "image checks or second OCR", exc)
         store.records.extend(own)
     if bridge is None:
         bridge = RspiroBridge.from_settings_path(settings.tools.rscript)
@@ -297,15 +369,19 @@ def run_project(
         second_ocr=settings.ocr.second_ocr,
         missing_pages=settings.ocr.missing_pages,
     )
-    raw_dir = output_folder(project_dir, profile) / RAW_DIR
     previous = read_stamp(raw_dir)
     notices: list[str] = []
-    stamp = write_raw(raw_dir, store, fields, notices.append, code)
+    try:
+        stamp = write_raw(raw_dir, store, fields, notices.append, code)
+    except StoreError as exc:
+        raise PipelineError(f"the raw store was not written: {exc}") from exc
     result = RunResult(
         store,
         check,
         failed,
         len(files),
+        duplicates,
+        stage_failures,
         raw_dir,
         rebuilt=not stamp_matches(previous, stamp),
         notices=notices,
@@ -326,12 +402,31 @@ class ExportResult:
     outputs_dir: Path
     notices: list[str] = field(default_factory=list)
     files: ExportFiles | None = None
+    stale: list[str] = field(default_factory=list)
+    """Why the raw store may not match the settings or the code of this export."""
+    locked: int = 0
+    """Output files that were open elsewhere: their old contents are still in place."""
 
     def summary_lines(self) -> list[str]:
         statuses = Counter(v.status for v in self.resolved.values.values())
         changes = Counter(f.change for f in self.resolved.flags_resolved)
-        out = [
-            f"events: {self.resolved.events_count} ({len(self.resolved.orphans)} orphan)",
+        out = list(self.stale)
+        if self.locked:
+            out.append(
+                f"NOT UPDATED: {self.locked} output "
+                f"file{' was' if self.locked == 1 else 's were'} open in another "
+                f"program and still hold{'s' if self.locked == 1 else ''} the "
+                "previous export (named below); close and export again"
+            )
+        aside = len(self.resolved.stale)
+        events = self.resolved.events_count + aside
+        out.append(f"events: {events} ({len(self.resolved.orphans)} orphan)")
+        if aside:
+            out.append(
+                f"answers set aside: {aside} (the value was read differently "
+                "after the answer; open again in review)"
+            )
+        out += [
             f"reviewers: {len(self.resolved.reviewers)}",
             f"reviewer disagreements: {len(self.resolved.disagreements)}",
             "resolved values by status:",
@@ -377,6 +472,12 @@ def export_project(
         raise PipelineError(
             f"no raw store to export: {exc}; run `spirotrace run` first"
         ) from exc
+    except ValueError as exc:
+        # a row that does not parse: its message would quote the cell
+        raise PipelineError(
+            f"the raw store cannot be read ({type(exc).__name__}); "
+            "run `spirotrace run` again"
+        ) from None
     if not store.records:
         # a run that saw no PDFs leaves a store with no records; the files would
         # be written empty and look like a finished export (seen 2 Nov 2026)
@@ -384,14 +485,26 @@ def export_project(
             "the raw store holds no records: nothing to export; put the PDFs in "
             f"{REPORTS_DIR}/ and run `spirotrace run` again"
         )
-    events = read_events(project_dir / REVIEW_DIR, notices.append)
-    merged = merge_events(events)
+    # everything is read before anything is written: a reviewer file that cannot
+    # be read must not leave half an export behind
+    try:
+        events = read_events(project_dir / REVIEW_DIR, notices.append)
+        sessions = read_sessions(project_dir / REVIEW_DIR, notices.append)
+    except StoreError as exc:
+        raise PipelineError(f"nothing was exported: {exc}") from exc
+    live, stale = live_events(events, store)
+    merged = merge_events(live)
     if bridge is None:
         bridge = RspiroBridge.from_settings_path(settings.tools.rscript)
     resolved = resolve_records(store, merged, settings, bridge=bridge)
+    resolved.stale = stale
     derived = derive_records(resolved, settings, bridge=bridge)
     fields = outputs_stamp_fields(store.stamp, events, derived.rspiro_version)
-    write_outputs(out_dir, resolved, derived, fields, notices.append)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    write_incomplete(out_dir)
+    stamp = write_outputs(
+        out_dir, resolved, derived, fields, notices.append, stamp=False
+    )
     files = export_dataset(
         out_dir,
         project_dir / SHARE_DIR,
@@ -399,15 +512,51 @@ def export_project(
         resolved,
         derived,
         events,
-        read_sessions(project_dir / REVIEW_DIR, notices.append),
+        sessions,
         rspiro_version=derived.rspiro_version,
         tesseract_version=str(store.stamp.get("tesseract_version", "")),
         notice=notices.append,
     )
-    result = ExportResult(resolved, derived, out_dir, notices, files)
+    locked = sum(1 for n in notices if LOCKED_NOTICE in n)
+    # the stamp goes last and only on a whole export: it says every file beside
+    # it is from these inputs
+    if not locked:
+        write_stamp(out_dir, stamp, notices.append)
+    result = ExportResult(
+        resolved,
+        derived,
+        out_dir,
+        notices,
+        files,
+        stale_reasons(store.stamp, settings),
+        locked,
+    )
     for line in result.summary_lines():
         say(line)
     return result
+
+
+def stale_reasons(stamp: Mapping[str, Any], settings: Settings) -> list[str]:
+    """Why the raw store may not be what a run would write now (console lines).
+
+    Review and export read the raw store as it is; a store written under other
+    settings or by other code is still read, and the reader is told.
+    """
+    out: list[str] = []
+    written = str(stamp.get("settings_hash", ""))
+    if written and written != settings.settings_hash:
+        out.append(
+            "NOTE: spiro.toml has changed since `spirotrace run`: the raw store and "
+            "its flags are from the old settings; run again to bring them up to date"
+        )
+    by = str(stamp.get("code_version", ""))
+    now = code_version()
+    if by and by != now:
+        out.append(
+            f"NOTE: the code has changed since `spirotrace run` (store written by "
+            f"{by}, this is {now}): run again for the current reading and checks"
+        )
+    return out
 
 
 def mark_ocr_pages(records: Sequence[ReadRecord], pages: Sequence[Page]) -> int:

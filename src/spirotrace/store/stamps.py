@@ -7,6 +7,7 @@ stage compares every field but ``written_at`` with what it would write now.
 
 from __future__ import annotations
 
+import functools
 import subprocess
 from collections.abc import Mapping
 from datetime import datetime
@@ -23,11 +24,13 @@ STORE_SCHEMA_VERSION = 1
 STAMP_FILE = "stamp.json"
 
 
+@functools.lru_cache(maxsize=8)
 def code_version(package_dir: Path | None = None) -> str:
     """The package version, plus the short git commit when run from a checkout.
 
     A development run is then distinguishable from a release; the git call is
-    best effort and never fails the run.
+    best effort and never fails the run. Asked once per process: a reader that
+    asks per file started git once per report.
     """
     here = package_dir or Path(__file__).resolve().parent
     try:
@@ -43,6 +46,26 @@ def code_version(package_dir: Path | None = None) -> str:
         return __version__
     sha = r.stdout.strip()
     return f"{__version__}+g{sha}" if r.returncode == 0 and sha else __version__
+
+
+def stamp_complete(stamp: Mapping[str, Any] | None) -> bool:
+    """False for no stamp and for the marker a write leaves until it has finished."""
+    return stamp is not None and stamp.get("complete", True) is not False
+
+
+def write_incomplete(folder: Path) -> Path:
+    """Mark ``folder`` as being written: replaced by the real stamp at the end.
+
+    The files of a checkpoint are overwritten one by one, so a write that is
+    interrupted leaves new files beside old ones. Without this marker the old
+    stamp vouched for the mixture.
+    """
+    marker = {
+        "complete": False,
+        "store_schema_version": STORE_SCHEMA_VERSION,
+        "written_at": now_iso(),
+    }
+    return write_json(folder / STAMP_FILE, marker, lambda _m: None)
 
 
 def now_iso() -> str:

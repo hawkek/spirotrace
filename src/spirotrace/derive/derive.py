@@ -13,7 +13,7 @@ from spirotrace.checks.rules_gli import DIFFUSION, GLI_PARAM, SPIRO_PHASES, demo
 from spirotrace.checks.thresholds import DLCO_SI_UNITS, T
 from spirotrace.config import Settings
 from spirotrace.model import ColumnRole, ObservationKey, Parameter
-from spirotrace.resolve import Resolved, ResolvedValue
+from spirotrace.resolve import UNUSABLE_STATUSES, Resolved, ResolvedValue
 from spirotrace.rspiro import (
     GliRange,
     GliResults,
@@ -304,8 +304,15 @@ def _report_pattern_from_findings(vals: _Values) -> str | None:
     return "other"
 
 
-def _whole_text(vals: _Values) -> str:
-    parts: list[str] = []
+def _whole_text(vals: _Values) -> tuple[str, list[ResolvedValue]]:
+    """The comment and interpretation text of the record, and the values it is from.
+
+    Text the reviewer excluded or marked not readable and text two reviewers
+    disagree on is left out. Text the reader could not put in a category stays
+    in: reading the pattern from wording the per-test reading did not
+    recognise is what this fallback is for.
+    """
+    used: list[ResolvedValue] = []
     for (p, r, _), lst in vals.by_slot.items():
         if r is R.MEASURED and p in (
             P.TECHNICAL_COMMENTS,
@@ -313,8 +320,9 @@ def _whole_text(vals: _Values) -> str:
             P.INTERPRETATION_VOLUMES,
             P.INTERPRETATION_GAS_TRANSFER,
         ):
-            parts.extend(v.resolved.raw_text for v in lst)
-    return re.sub(r"\s+", " ", "\n".join(parts))
+            used.extend(v for v in lst if v.status not in UNUSABLE_STATUSES)
+    text = "\n".join(v.resolved.raw_text for v in used)
+    return re.sub(r"\s+", " ", text), used
 
 
 def _derive_record(vals: _Values, has_tlc: bool) -> list[DerivedRow]:
@@ -357,8 +365,9 @@ def _derive_record(vals: _Values, has_tlc: bool) -> list[DerivedRow]:
     if rcat is None:
         rcat = _report_pattern_from_findings(vals)
         rep_basis = "per-test findings"
+    rep_inputs: list[ResolvedValue] | None = None
     if rcat is None:
-        flat = _whole_text(vals)
+        flat, read_from = _whole_text(vals)
         m = re.search(
             r"(?:spirometry|results)[^.]{0,80}?within (?:the )?normal limits|normal spirometry",
             flat,
@@ -366,7 +375,9 @@ def _derive_record(vals: _Values, has_tlc: bool) -> list[DerivedRow]:
         )
         rcat = "normal" if m else None
         rep_basis = "whole text" if m else ""
-    rows.append(_row(vals, "report_pattern", rcat, rep_basis))
+        if m:
+            rep_inputs = [*vals.take(), *read_from]
+    rows.append(_row(vals, "report_pattern", rcat, rep_basis, rep_inputs))
     rows.extend(_bdr_rows(vals))
     for t, gp in (("fev1", P.FEV1_GRADE), ("fvc", P.FVC_GRADE)):
         sqv = _grade(vals.text(gp, R.PRE))

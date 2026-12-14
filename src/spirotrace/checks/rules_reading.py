@@ -48,6 +48,10 @@ SIMPLE: dict[str, tuple[str, str]] = {
         "input.file_unreadable",
         "file could not be read; re-save or re-scan it",
     ),
+    cond.FILE_DUPLICATE_CONTENT: (
+        "input.file_duplicate_content",
+        "the same file as another record; not read a second time",
+    ),
     cond.SUBJECT_ID_DUPLICATE: (
         "input.subject_id_duplicate",
         "subject id already used by another file; record id suffixed",
@@ -322,6 +326,12 @@ for _rid, _layer, _sev, _why in (
         "input",
         E,
         "A PDF that cannot be opened must show in the outputs, not stop the run",
+    ),
+    (
+        "input.file_duplicate_content",
+        "input",
+        E,
+        "One file saved under two names must not give two records sharing one set of values",
     ),
     (
         "input.subject_id_duplicate",

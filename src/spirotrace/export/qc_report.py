@@ -22,7 +22,12 @@ from spirotrace.model import TextSource, ValueState
 from spirotrace.resolve import Resolved
 from spirotrace.store import Event, RawStore, Row
 
-from .dataset import Dataset, column_name, in_wide_table, is_numeric_column
+from .dataset import (
+    Dataset,
+    first_page,
+    in_wide_table,
+    is_numeric_column,
+)
 
 QC_REPORT_FILE = "qc_report_CONTAINS_DATA.html"
 OUTLIER_IQR = 3.0
@@ -225,12 +230,14 @@ def build_tables(
             c["reviewable"] += 1
             if any(k in settled for k in f.keys):
                 c["answered"] += 1
-                st = status_of.get(f.keys[0], "")
-                if st == "corrected":
+                # a flag that names several values is settled by a correction to
+                # any of them, often not the first: all of them are looked at
+                sts = {status_of.get(k, "") for k in f.keys}
+                if "corrected" in sts:
                     c["value_changed"] += 1
-                elif st == "confirmed":
+                elif "confirmed" in sts:
                     c["kept"] += 1
-                elif st == "unreadable":
+                elif "unreadable" in sts:
                     c["unreadable"] += 1
     cleared = Counter(
         r.flag.rule_id for r in resolved.flags_resolved if r.change == "cleared"
@@ -337,18 +344,25 @@ def build_tables(
         )
     effort.append(("open reviewer disagreements", str(len(resolved.disagreements))))
     effort.append(("orphan events", str(len(resolved.orphans))))
+    effort.append(("answers set aside", str(len(resolved.stale))))
     t.effort = effort
 
     # --- completeness per wide column and layout ---
     layout_of = {r.record_id: r.record.layout for r in store.records}
     comp: dict[tuple[str, str], Counter] = defaultdict(Counter)
-    for key, rv in resolved.values.items():
+    # one reading per record and column, as the dataset takes it: a header field
+    # read on two pages is one value, not two
+    in_dataset = first_page(resolved.values)
+    for (_rid, name), rv in in_dataset.items():
+        key = rv.key
         if not in_wide_table(key):
             continue
-        name = column_name(key)
         c = comp[(name, layout_of.get(rv.observation.record_id, "?"))]
         o = rv.resolved
-        if o.value_state is ValueState.NOT_ON_PAGE:
+        flagged = rv.open_severity in ("error", "check")
+        # not_on_page is "this report does not print it" unless a check is open
+        # on it: then it is a value the reader did not find, expected and not read
+        if o.value_state is ValueState.NOT_ON_PAGE and not flagged:
             continue
         c["applicable"] += 1
         if o.value_state is ValueState.VALUE:
@@ -361,7 +375,6 @@ def build_tables(
             c["corrected"] += 1
         if rv.status == "unreadable" or o.value_state is ValueState.UNREADABLE:
             c["unreadable"] += 1
-        flagged = rv.open_severity in ("error", "check")
         if rv.observation.marked:
             c["marked"] += 1
             c["marked_flagged"] += int(flagged)
@@ -406,12 +419,13 @@ def build_tables(
 
     # --- distributions ---
     values: dict[tuple[str, str], list[tuple[str, float]]] = defaultdict(list)
-    for key, rv in resolved.values.items():
+    for (_rid, name), rv in in_dataset.items():
+        key = rv.key
         if not in_wide_table(key) or not is_numeric_column(key) or not rv.usable:
             continue
         if rv.resolved.parsed_value is None:
             continue
-        values[(column_name(key), layout_of.get(rv.observation.record_id, "?"))].append(
+        values[(name, layout_of.get(rv.observation.record_id, "?"))].append(
             (rv.observation.record_id, rv.resolved.parsed_value)
         )
     rows = []
@@ -582,6 +596,11 @@ def build_tables(
     if resolved.orphans:
         t.warnings.append(
             f"{len(resolved.orphans)} review event(s) point at keys no longer in the store"
+        )
+    if resolved.stale:
+        t.warnings.append(
+            f"{len(resolved.stale)} answer(s) set aside: the value was read "
+            "differently after the answer"
         )
     if unreadable:
         t.warnings.append(f"{unreadable} file(s) could not be read")
@@ -768,6 +787,7 @@ FIXED_WORDING: str = (
     "settings hash code version tesseract rspiro absent not used none events reviewers reviewer "
     "answers wall-clock minutes sessions reviewed median per record first shown to last answer "
     "sum of per-save seconds save one or several open disagreements orphan any all resting on an open check "
+    "set aside the value was read differently after the answer "
     "review minutes first value shown to session end sessions with no answers outside any recorded "
     "not computed near miss agree disagree pattern vs report_pattern pattern_gli pattern_gli_global observations "
     "free_text_derived second OCR kept on confirmation error values"

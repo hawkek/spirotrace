@@ -90,6 +90,24 @@ def write_rows(
     return write_bytes(path, text.getvalue().encode("utf-8"), notice)
 
 
+LOCKED_NOTICE = "is locked (open elsewhere?)"
+"""The words of the notice for a file written alongside, so a caller can tell."""
+
+
+def is_locked(path: Path) -> bool:
+    """True when ``path`` exists and cannot be opened for writing (open in Excel).
+
+    The file is opened for appending and closed: nothing is written to it.
+    """
+    if not path.is_file():
+        return False
+    try:
+        with path.open("ab"):
+            return False
+    except PermissionError:
+        return True
+
+
 def write_bytes(path: Path, data: bytes, notice: Notice = _no_notice) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -98,7 +116,7 @@ def write_bytes(path: Path, data: bytes, notice: Notice = _no_notice) -> Path:
     except PermissionError:
         other = alongside(path)
         other.write_bytes(data)
-        notice(f"{path.name} is locked (open elsewhere?); written as {other.name}")
+        notice(f"{path.name} {LOCKED_NOTICE}; written as {other.name}")
         return other
 
 

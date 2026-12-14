@@ -8,7 +8,44 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from spirotrace.store import Event
+from spirotrace.store import Event, RawStore
+
+
+def rests_on_another_reading(event: Event, raw_text: str) -> bool:
+    """True when ``event`` accepted a reading that is no longer the one stored.
+
+    ``as_read``, ``exclude`` and a ``struck`` with no value say something about
+    the value as it was read; a typed value stands by itself. The review app
+    records the raw text the reviewer saw (``before_raw``): when a later run
+    reads the place differently, the answer is about another reading.
+
+    An event with no recorded text is applied as it is: it was not made in the
+    app, or the place was blank when it was answered, and the two cannot be
+    told apart.
+    """
+    if event.action == "struck":
+        rests = not event.value.strip()
+    else:
+        rests = event.action in ("as_read", "exclude")
+    return rests and bool(event.before_raw) and event.before_raw != raw_text
+
+
+def live_events(
+    events: Iterable[Event], store: RawStore
+) -> tuple[list[Event], list[Event]]:
+    """Split ``events`` into those that still apply and those set aside.
+
+    An answer set aside is as if it had not been given: the value is open again
+    in review and takes its status from the rules at export. The event stays in
+    its file. An event on a key the store no longer holds is kept (an orphan).
+    """
+    raw = {k.to_string(): o.raw_text for k, o in store.observations().items()}
+    live: list[Event] = []
+    stale: list[Event] = []
+    for e in events:
+        gone = e.key in raw and rests_on_another_reading(e, raw[e.key])
+        (stale if gone else live).append(e)
+    return live, stale
 
 
 def _order(e: Event) -> tuple[str, int]:

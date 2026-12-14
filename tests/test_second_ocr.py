@@ -219,3 +219,70 @@ def load_pdf_bytes(tmp_path: Path, data: bytes):
     p = tmp_path / "one.pdf"
     p.write_bytes(data)
     return load_pdf(p, frozenset(), lambda s: s)
+
+
+def test_a_damaged_cache_file_is_read_as_empty(tmp_path: Path) -> None:
+    """A cache row cut short (an interrupted write) ended the whole run."""
+    from spirotrace.ingest.second_ocr import SECOND_OCR_DIR, SecondOcrCache
+
+    folder = tmp_path / SECOND_OCR_DIR
+    folder.mkdir(parents=True)
+    good = SecondOcrCache(tmp_path, "abc")
+    good.put((1, (1, 2, 3, 4), "5.0", "cfg"), "3.05", 91.0)
+    good.save()
+    path = folder / "abc.csv"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text + "1,7,,\n", encoding="utf-8")
+    assert SecondOcrCache(tmp_path, "abc").rows == {}
+
+
+@pytest.mark.parametrize("stored", [0, 90, 180, 270])
+@pytest.mark.parametrize("turned", [0, 90, 180, 270])
+@pytest.mark.parametrize(
+    "box", [None, (0, 0, 612, 792), (0, 0, 595.276, 841.89), (10, 20, 601.3, 777.7)]
+)
+def test_the_size_without_drawing_is_the_drawn_size(stored, turned, box) -> None:
+    """The cache key holds pixels of the drawn page: the size worked out from the
+    page's points must be the size the renderer gives, for every rotation."""
+    from spirotrace.ingest.pdf import page_pixel_size, render_page
+    from spirotrace.ingest.second_ocr import DPI
+
+    data = make_pdf([[("x", 50, 700)]], [stored], mediabox=box)
+    for dpi in (DPI, 300, 50):
+        drawn = render_page(data, 0, dpi, turned).size
+        assert page_pixel_size(data, 0, dpi, turned) == drawn
+
+
+def test_a_rerun_from_the_cache_draws_no_page(tmp_path: Path) -> None:
+    rec = cells(SPEC)
+    drawn: list[int] = []
+
+    def counting(data, index, dpi, rotation):
+        drawn.append(index)
+        return white(data, index, dpi, rotation)
+
+    def size(data, index, dpi, rotation):
+        return white(data, index, dpi, rotation).size
+
+    args = ([page()], b"")
+    first = second_read_records(
+        [rec], *args, FakeTool([("3.05", 96.0), ("", None)]),
+        SecondOcrCache(tmp_path, HASH), render=counting, size=size,
+    )  # fmt: skip
+    assert first.read == 2 and drawn == [0]
+    drawn.clear()
+    again = cells(SPEC)
+    stats = second_read_records(
+        [again], *args, FakeTool([]), SecondOcrCache(tmp_path, HASH),
+        render=counting, size=size,
+    )  # fmt: skip
+    assert stats.cached == 2 and drawn == []
+    assert {o.second_reading for o in again.observations.values() if o.second_reading_run} == {"3.05", ""}  # fmt: skip
+
+    # a size that is not the drawn one costs a redraw, never a wrong reading
+    third = cells(SPEC)
+    stats = second_read_records(
+        [third], *args, FakeTool([]), SecondOcrCache(tmp_path, HASH),
+        render=counting, size=lambda *a: (17, 23),
+    )  # fmt: skip
+    assert stats.cached == 2 and drawn == [0]

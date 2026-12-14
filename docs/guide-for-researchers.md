@@ -184,6 +184,8 @@ Click **Finish session** in the review screen, or press `Ctrl` + `C` in the Powe
 | `py` or `python3` is not recognised | Python is not installed or not on the PATH. Reinstall it and tick **Add python.exe to PATH**. |
 | `spiro.toml: not found; a project folder needs a spiro.toml` | `--project` does not point at the folder that holds `spiro.toml`. Check the path. |
 | `no raw store to review` | `outputs/raw/` is missing or incomplete. It needs all six files. |
+| `the raw store is not complete` | The run that wrote `outputs/raw/` did not finish, or the folder was copied part way. Ask the data holder for the folder again. |
+| `NOTE: the code has changed since spirotrace run` | The dataset was made with another version of the code. The page view still works; see "Which version of the code" below. |
 | The page view opens but the page is blank, with "the page could not be drawn" | The PDF for that record is not in `reports/`, or it was renamed. |
 | The browser does not open | Copy the `http://127.0.0.1:...` address from the window into your browser. |
 | The address stops working | The program was closed. Start it again (step 4). |

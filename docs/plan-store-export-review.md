@@ -86,10 +86,28 @@ written fresh under its own name; when that fails because the file is locked
 console message. Nothing is ever renamed over an existing file (network
 drive).
 
+The raw store is the exception (amended 14 December 2026): its readers take
+the file with the plain name, so a copy alongside would leave the old rows
+under a new stamp. `spirotrace run` asks whether a raw-store file is open in
+another program before it reads the reports and stops if one is; `write_raw`
+refuses and leaves the old store whole. For the export files the copy
+alongside stays, the console says first which files were not updated, no
+stamp is written and the exit code is 1.
+
 **Stamps.** Each checkpoint has a JSON stamp with `store_schema_version`,
 `code_version`, `written_at`, and the fields of the staleness table
 (section 10). A stage reads a checkpoint only when every stamp field matches
 what it would write now; otherwise it rebuilds and says so.
+
+Amended 14 December 2026. While the files of a checkpoint are being written
+its stamp is a marker, `{"complete": false, ...}`; the real stamp replaces it
+when the last file is written (for an export: after the dataset views, the QC
+report and the `share/` files). `read_raw` refuses a store whose stamp is
+missing or is the marker, so an interrupted run cannot be reviewed or
+exported. A finished stamp has no `complete` field and is unchanged. Review
+and export do not rebuild the raw store: when its `settings_hash` or
+`code_version` is not the current one they say so on the console (a `NOTE:`
+line, export exit code 1) and go on.
 
 ## 3. Stored formats
 
@@ -204,7 +222,7 @@ unchanged.
 | File | One row per | Columns |
 | --- | --- | --- |
 | `resolved_CONTAINS_DATA.csv` | observation | the key columns and `record_id`; `raw_text`, `parsed_value`, `parsed_text`, `value_state` (as read); `resolved_value`, `resolved_text`, `resolved_value_state`, `resolved_struck`; `status`; `open_severity`; `machine_confirmed_by` (space-separated rule ids of `confirm` flags from the rerun); `last_event_id`; `reviewers` (initials of everyone with an event on the key) |
-| `flags_resolved_CONTAINS_DATA.csv` | flag after the post-review rerun, plus every raw flag that cleared | the flag columns plus `resolved_status` of the first flagged value and `change` (`new`, `cleared`, `unchanged`, by `flag_key`) |
+| `flags_resolved_CONTAINS_DATA.csv` | flag after the post-review rerun, plus every raw flag that cleared | the flag columns plus `resolved_status` of the first flagged value and `change` (`new`, `cleared`, `unchanged`, by `flag_key`; `not_rerun` for a flag of a rule that could not be rerun, the gli rules without R: it stands as it was and keeps its values open, amended 14 December 2026) |
 | `disagreements_CONTAINS_DATA.csv` | key with reviewers whose latest answers differ | key, record id, one column pair per reviewer (`action`, `value`) |
 | `derived_CONTAINS_DATA.csv` | derived value per record | section 5 |
 | `values_long_CONTAINS_DATA.csv` | observation | the dataset view of `resolved`: `record_id`, `layout`, `name` (section 7), `value`, `value_state`, `status`, `raw_text`, `read_method`, `page`, `machine_confirmed_by`; blanked by the derive rule like the wide file, with the reason in `status_long` |
@@ -235,6 +253,16 @@ the schema version, keeps for each (key, reviewer) the latest event by
 the keys whose reviewers' latest events differ in action or in parsed value
 (`disagreements`). Events whose key does not exist in the store are listed as
 orphans in the console counts and in the QC report, never dropped.
+
+Before the merge, `live_events(events, store)` sets aside every `as_read`,
+`exclude` and bare `struck` event whose `before_raw` is recorded and is not
+the raw text the store now holds for the key (amended 14 December 2026): the
+answer accepted a reading that a later run replaced. The value is open again
+in review and unanswered at export; the event stays in its file, and the
+console and the QC report give the count ("answers set aside"). A `typed`
+answer carries its own value and is never set aside. An event with no
+`before_raw` cannot be judged (not made in the app, or the place was blank)
+and is applied.
 
 `resolve_records(store, events, settings, bridge) -> Resolved`: for each
 observation builds the resolved value:
@@ -357,8 +385,12 @@ The error stays open: `open_severity` is `error` in `resolved` (with status
 `confirmed` or `corrected`, which marks these values), the record's `n_open_errors` counts it, the flag stays in
 `flags_resolved`, and the QC report counts these values by rule ("kept on
 confirmation") and the derived values that rest on one. A struck value
-is written (the strikethrough is a column in `values_long`). Ratios are
-written as fractions with three decimals.
+is written (the strikethrough is a column in `values_long`). Numbers are
+written with every digit that was read (up to ten significant digits, never
+as an exponent; a printed trailing zero is not kept, `raw_text` has it).
+Ratios are written as fractions with at least three decimals, and more when
+the report printed more (71.25 % is `0.7125`). Amended 14 December 2026:
+`%g` kept six significant digits and rounded such a ratio to `0.713`.
 
 **Data dictionary.** Generated, one row per wide column: `name`, `parameter`,
 `column_role`, `display_position`, `kind`, `unit`, `stored_form` (fraction for
@@ -366,7 +398,8 @@ ratios), `source` (`extracted` or `derived`), `description` (from the
 vocabulary and the derive table; for trial columns it states that display
 position 1 is the Best column and the trials follow in printed order),
 `blank_when` (the rule above), `n_records`,
-`n_blank`. A second section lists every rule from the registry: `rule_id`,
+`n_blank` (every blank cell of the column, including records whose report
+does not print it; amended 14 December 2026). A second section lists every rule from the registry: `rule_id`,
 `layer`, `severities`, `rationale`, so the methods table of the paper comes
 from the same file.
 
@@ -384,7 +417,10 @@ charts, no script library. Sections, each a table or a chart with its counts:
    pages without a text layer, settings hash, code and tool versions.
 2. Flags by layer and severity, raw and after review; flags by rule with the
    correction yield among reviewed flags (answered, value changed, kept,
-   unreadable), labelled as yield, never accuracy.
+   unreadable), labelled as yield, never accuracy. A flag that names several
+   values counts as value changed when any of them was corrected, else kept
+   when any was confirmed (amended 14 December 2026: only the first value
+   was looked at).
 3. Review effort: events per reviewer; wall-clock minutes per reviewer from
    the session files, review minutes per reviewer from the first value shown
    in each session to its end (section 3.4, amended), and per record from
@@ -398,6 +434,11 @@ charts, no script library. Sections, each a table or a chart with its counts:
    open error is read but not confident), machine-confirmed, corrected, unreadable; the
    "flagged when marked vs not" rates once the image rule sets `marked` on the
    lab layout.
+   Counted on the reading the dataset takes (the first page's when a field
+   is read on two pages), and so are the distributions below. A value the
+   reader did not find, stored `not_on_page` under an open check, counts as
+   applicable and not read; `not_on_page` with no open check is a value the
+   report does not print and is left out (amended 14 December 2026).
 5. Variable distributions: for every numeric wide column and layout, n, min,
    quartiles, max, and a strip-and-box chart (one dot per record, box for the
    middle half) with values outside 3 x IQR listed by record id. This is the
@@ -569,7 +610,15 @@ failed or a stage was skipped for a missing tool, 2 for a settings error.
 with the words cache, classify and read through the reader, second OCR (A4),
 image rules (when they exist; `image.checks` stays honoured), the rules with
 one bridge call, the cohort pass, the store write, then counts to the console.
-One bad file gets `input.file_unreadable` and the run continues. `export`
+One bad file gets `input.file_unreadable` and the run continues. A file with
+the same bytes as one already read is not read again: it gets a record with
+`input.file_duplicate_content` (error) that names the first record, because
+two records from one file would share every observation key. A failure in
+the image checks or the second OCR of one file keeps that file's reading,
+puts `input.stage_failed` on its records and goes on (both amended
+14 December 2026). `export` reads the raw store and the reviewer files before
+it writes anything; a reviewer file with a row that cannot be read stops it
+with the row number only. `export`
 runs resolve, derive, the post-derive rules, the dataset writers, the QC report
 and the guard. `init` is flow 1 as decided (never overwrites; PDFs outside
 `reports/` counted; tools reported).

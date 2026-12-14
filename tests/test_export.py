@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from checks_helpers import P, R, cells, run
 from openpyxl import load_workbook
 
@@ -80,8 +81,10 @@ def ev(seq, action, value="", k=None, reviewer="KH"):
     )
 
 
-def pipeline_objects(events=()):
-    rec = cells(SPEC)
+def pipeline_objects(events=(), spec=None, prepare=None):
+    rec = cells(SPEC if spec is None else spec)
+    if prepare is not None:
+        prepare(rec)
     store = RawStore(
         records=[ReadRecord(rec.record, dict(rec.observations), list(rec.conditions))],
         pages=[Page(HASH, 1, "summary", 1, 40, 0, 0.0, 0.2, TextSource.TEXT_LAYER)],
@@ -597,3 +600,128 @@ def test_recalculated_columns_in_the_key_workbook_are_the_z_scores() -> None:
     assert is_key_derived("gli_FEV1_pre_z") and is_key_derived("gli_global_FVC_pre_z")
     assert not is_key_derived("gli_FEV1_pre_lln")
     assert not is_key_derived("gli_global_FEV1_pre_pctpred")
+
+
+# --- QC counts that must agree with the dataset --------------------------------------
+
+
+def tables_of(events=(), spec=None, prepare=None):
+    store, resolved, derived = pipeline_objects(events, spec, prepare)
+    d = build_dataset(store, resolved, derived)
+    return d, build_tables(store, resolved, derived, d, list(events), [], "", "")
+
+
+def test_yield_counts_a_correction_to_any_value_the_flag_names() -> None:
+    """FEV1 above FVC names both; the reviewer corrects FVC, the second. Yield
+    looked at the first value only and read 0 %."""
+    spec = {**SPEC, (P.FVC, R.PRE): "2.70", (P.FEV1_FVC, R.PRE): "113"}
+    second = key(P.FVC, R.PRE)
+    store, *_ = pipeline_objects((), spec)
+    rule = next(
+        f.rule_id for f in store.flags if len(f.keys) > 1 and f.keys[0] != second
+        and second in f.keys
+    )  # fmt: skip
+    _, t = tables_of([ev(1, "typed", "3.70", second)], spec)
+    row = {r["rule_id"]: r for r in t.flags_by_rule[1]}[rule]
+    assert (row["answered"], row["value_changed"], row["kept"]) == ("1", "1", "0")
+    assert row["yield_pct"] == "100"
+    # confirmed as read on one value and nothing changed: kept
+    _, t = tables_of([ev(1, "as_read", "", second)], spec)
+    row = {r["rule_id"]: r for r in t.flags_by_rule[1]}[rule]
+    assert (row["value_changed"], row["kept"]) == ("0", "1")
+
+
+def test_a_field_read_on_two_pages_counts_once_in_the_qc_tables() -> None:
+    d, t = tables_of()  # SPEC holds age on pages 1 and 2
+    assert len(d.wide_rows) == 1
+    comp = {(r["variable"], r["layout"]): r for r in t.completeness[1]}
+    assert comp[("age_measured", LAYOUT)]["n_applicable"] == "1"
+    dist = {r["name"]: r for r in t.distributions[1]}
+    assert dist["age_measured"]["n"] == "1"
+
+
+def test_a_value_not_found_counts_as_expected_and_not_read() -> None:
+    """A place for a value the reader did not find dropped out of completeness:
+    the variable read 100 % complete with the value missing."""
+    from spirotrace.layouts import ReadingCondition, build_observation
+    from spirotrace.layouts import conditions as cond
+
+    height = key(P.HEIGHT, R.MEASURED)
+
+    def place(rec) -> None:
+        rid = rec.record.record_id
+        rec.observations[height] = build_observation(
+            height, rid, 1, "", None, not_on_page=True
+        ).observation
+        rec.conditions.append(
+            ReadingCondition(rid, 1, height, cond.FIELD_NOT_LOCATED, "height")
+        )
+
+    _, t = tables_of((), None, place)
+    comp = {(r["variable"], r["layout"]): r for r in t.completeness[1]}
+    row = comp[("height_measured", LAYOUT)]
+    assert (row["n_applicable"], row["n_read"], row["n_confident"]) == ("1", "0", "0")
+    # typed in: read and counted
+    _, t = tables_of([ev(1, "typed", "172.5", height)], None, place)
+    comp = {(r["variable"], r["layout"]): r for r in t.completeness[1]}
+    row = comp[("height_measured", LAYOUT)]
+    assert (row["n_applicable"], row["n_read"]) == ("1", "1")
+
+
+def test_n_blank_counts_every_blank_cell_of_the_column() -> None:
+    """A column only some reports print showed n_blank 0 with most cells blank."""
+    from spirotrace.export import dictionary_rows
+
+    a = cells(SPEC, "11")
+    b = cells({(P.FEV1, R.PRE): "2.10"}, "12")  # prints no age, no FVC z ...
+    store = RawStore(
+        records=[
+            ReadRecord(r.record, dict(r.observations), list(r.conditions))
+            for r in (a, b)
+        ],
+        pages=[Page(HASH, 1, "summary", 1, 40, 0, 0.0, 0.2, TextSource.TEXT_LAYER)],
+        flags=run(a, b),
+        file_names={HASH: "11.pdf"},
+    )
+    s = default_settings()
+    resolved = resolve_records(store, merge_events([]), s)
+    d = build_dataset(store, resolved, derive_records(resolved, s))
+    rows = {r["name"]: r for r in dictionary_rows(d, 2) if r["section"] == "column"}
+    for name in ("age_measured", "FEV1_pre", "FVC_z"):
+        blank = sum(1 for w in d.wide_rows if w[name] == "")
+        assert rows[name]["n_blank"] == str(blank), name
+    assert rows["age_measured"]["n_blank"] == "1"
+
+
+# --- numbers as printed ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("param", "role", "raw", "expected"),
+    [
+        (P.FEV1, R.PRE, "3.05", "3.05"),
+        (P.FEV1, R.PRE, "3.50", "3.5"),  # the float; raw_text keeps the printed form
+        (P.BAROMETRIC_PRESSURE, R.MEASURED, "1013.257", "1013.257"),
+        (P.FEV1, R.Z, "-0.00", "0"),
+        (P.FEV1_FVC, R.PRE, "82", "0.820"),
+        (P.FEV1_FVC, R.PRE, "71.25", "0.7125"),  # not rounded to 0.713
+        (P.FEV1_FVC, R.LLN, "0.7005", "0.7005"),
+    ],
+)
+def test_numbers_keep_every_digit_that_was_read(param, role, raw, expected) -> None:
+    from spirotrace.export.dataset import format_value
+
+    k = key(param, role)
+    _store, resolved, _ = pipeline_objects((), {(param, role): raw})
+    assert format_value(resolved.values[k]) == expected
+
+
+def test_large_and_small_numbers_are_not_written_as_exponents() -> None:
+    from spirotrace.export.dataset import format_value
+
+    k = key(P.FEV1, R.PRE)
+    _, resolved, _ = pipeline_objects((), {(P.FEV1, R.PRE): "3.05"})
+    rv = resolved.values[k]
+    for number, text in ((1234567.0, "1234567"), (0.000012, "0.000012")):
+        big = replace(rv, resolved=replace(rv.resolved, parsed_value=number))
+        assert format_value(big) == text

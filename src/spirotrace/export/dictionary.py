@@ -242,7 +242,11 @@ def dictionary_rows(dataset: Dataset, n_records: int) -> list[Row]:
                     "description": desc,
                     "blank_when": BLANK_WHEN,
                     "n_records": str(n_records),
-                    "n_blank": str(dataset.blank_counts.get(name, 0)),
+                    # every blank cell of the column, as for the derived columns
+                    # below: a report that does not print it is blank too
+                    "n_blank": str(
+                        sum(1 for r in dataset.wide_rows if r.get(name, "") == "")
+                    ),
                 }
             )
         else:

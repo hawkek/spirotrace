@@ -567,3 +567,48 @@ def test_dlco_and_kco_below_the_limit_are_listed_by_the_derive_rule() -> None:
         (P.RV_TLC, R.Z): "3.00",
     }
     assert listed(high) == []
+
+
+def test_an_answer_on_a_reading_that_changed_is_open_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rerun read the value differently after it was confirmed as read: the
+    confirmation must not pass to the new number, in review or at export."""
+    from dataclasses import replace
+
+    from spirotrace.store import write_raw
+
+    folder, store = worklist_project(tmp_path, monkeypatch)
+    svc = service(folder, store)
+    pattern = one(svc, "11", "free_text.report_pattern_vs_computed")
+    svc.answer_many(
+        {
+            "record_id": "11",
+            "answers": [{"key": k.to_string(), "answer": "="} for k in pattern.keys],
+        }
+    )
+    svc.close()
+    # the next run reads one of those values differently
+    changed = next(k for k in pattern.keys if store.observations()[k].raw_text)
+    rec = next(r for r in store.records if changed in r.observations)
+    old = rec.observations[changed]
+    rec.observations[changed] = replace(old, raw_text=old.raw_text + "9")
+    kept = ("written_at", "store_schema_version", "code_version")
+    write_raw(
+        folder / "outputs" / "raw",
+        store,
+        {k: v for k, v in store.stamp.items() if k not in kept},
+    )
+    lines: list[str] = []
+    again = ReviewService(
+        folder, load_settings(folder), store, "KH", notice=lines.append
+    )
+    assert len(again.stale) == 1 and any("set aside" in x for x in lines)
+    reopened = one(again, "11", "free_text.report_pattern_vs_computed")
+    assert not reopened.done
+    again.close()
+    out: list[str] = []
+    result = export_project(folder, load_settings(folder), console=out.append)
+    assert len(result.resolved.stale) == 1
+    assert result.resolved.values[changed].last_event_id == ""
+    assert any(x.startswith("answers set aside: 1") for x in out)

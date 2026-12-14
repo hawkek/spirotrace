@@ -239,22 +239,50 @@ class Resolved:
     check: CheckRun = field(default_factory=CheckRun)
     disagreements: dict[str, dict[str, Event]] = field(default_factory=dict)
     orphans: list[Event] = field(default_factory=list)
+    stale: list[Event] = field(default_factory=list)
+    """Answers set aside before the merge (:func:`live_events`): the value they
+    accepted has been read differently since. Filled by the caller."""
     events_count: int = 0
     reviewers: frozenset[str] = frozenset()
+    _keys_by_record: dict[str, list[ObservationKey]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _open_by_record: dict[str, list[Flag]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _open_made_from: tuple[int, int] = field(default=(0, -1), repr=False, compare=False)
 
     def of_record(self, record_id: str) -> dict[ObservationKey, ResolvedValue]:
-        return {
-            k: v for k, v in self.values.items() if v.observation.record_id == record_id
-        }
+        """The record's values (a new dict each call, in the order of ``values``).
+
+        The keys are grouped by record once: export and derive ask for every
+        record in turn, and scanning every value each time was most of the time
+        export took. Only the keys are remembered, so a value replaced in
+        ``values`` afterwards is the one returned; the grouping is made again
+        when keys were added or removed.
+        """
+        keys = self._keys_by_record
+        if keys is None or sum(len(v) for v in keys.values()) != len(self.values):
+            keys = {}
+            for k, v in self.values.items():
+                keys.setdefault(v.observation.record_id, []).append(k)
+            self._keys_by_record = keys
+        return {k: self.values[k] for k in keys.get(record_id, ())}
 
     def open_flags(self, record_id: str) -> list[Flag]:
-        return [
-            r.flag
-            for r in self.flags_resolved
-            if r.flag.record_id == record_id
-            and r.change != "cleared"
-            and r.flag.severity in (Severity.ERROR, Severity.CHECK)
-        ]
+        """The record's flags still open after review (errors and checks)."""
+        made_from = (id(self.flags_resolved), len(self.flags_resolved))
+        if self._open_by_record is None or self._open_made_from != made_from:
+            by: dict[str, list[Flag]] = {}
+            for r in self.flags_resolved:
+                if r.change != "cleared" and r.flag.severity in (
+                    Severity.ERROR,
+                    Severity.CHECK,
+                ):
+                    by.setdefault(r.flag.record_id, []).append(r.flag)
+            self._open_by_record = by
+            self._open_made_from = made_from
+        return list(self._open_by_record.get(record_id, ()))
 
 
 def resolve_records(
@@ -265,12 +293,18 @@ def resolve_records(
     bridge: RspiroBridge | None = None,
     gli_results: GliResults | None = None,
     record_ids: Iterable[str] | None = None,
+    carry: Iterable[Flag] | None = None,
 ) -> Resolved:
     """Apply the merged events to the store's observations and rerun the rules.
 
     ``record_ids`` limits the work to those records (the review queue's
     per-record rerun; cohort rules then see only them). Without it every
     record is resolved and the cohort pass runs over the resolved values.
+
+    When rules cannot be rerun (the gli rules without R), their flags are not
+    known to have cleared: ``carry`` gives the flags that stand for them, by
+    default the raw run's. They keep their values open and are written with the
+    change ``not_rerun``.
     """
     wanted = None if record_ids is None else set(record_ids)
     out = Resolved(
@@ -315,9 +349,15 @@ def resolve_records(
     out.check = check_records(
         out.records, settings, bridge=bridge, gli_results=gli_results
     )
+    not_run = set(out.check.rules_not_run)
+    carried = [
+        f
+        for f in (store.flags if carry is None else carry)
+        if f.rule_id in not_run and (wanted is None or f.record_id in wanted)
+    ]
     open_by_key: dict[ObservationKey, list[Severity]] = defaultdict(list)
     confirmed_by: dict[ObservationKey, list[str]] = defaultdict(list)
-    for f in out.check.flags:
+    for f in [*out.check.flags, *carried]:
         for k in f.keys:
             if f.severity is Severity.CONFIRM:
                 confirmed_by[k].append(f.rule_id)
@@ -337,7 +377,7 @@ def resolve_records(
             machine_confirmed_by=tuple(sorted(set(confirmed_by.get(key, ())))),
         )
     out.flags_resolved = _flags_resolved(
-        store.flags, out.check.flags, out.values, wanted
+        store.flags, out.check.flags, out.values, wanted, carried
     )
     return out
 
@@ -347,6 +387,7 @@ def _flags_resolved(
     rerun_flags: Iterable[Flag],
     values: Mapping[ObservationKey, ResolvedValue],
     wanted: set[str] | None,
+    carried: Iterable[Flag] = (),
 ) -> list[ResolvedFlag]:
     raw = {f.flag_key: f for f in raw_flags if wanted is None or f.record_id in wanted}
     seen: set[str] = set()
@@ -363,6 +404,10 @@ def _flags_resolved(
         out.append(
             ResolvedFlag(f, status_of(f), "unchanged" if f.flag_key in raw else "new")
         )
+    for f in carried:
+        if f.flag_key not in seen:
+            seen.add(f.flag_key)
+            out.append(ResolvedFlag(f, status_of(f), "not_rerun"))
     for fk, f in raw.items():
         if fk not in seen:
             out.append(ResolvedFlag(f, status_of(f), "cleared"))
