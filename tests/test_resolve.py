@@ -11,6 +11,7 @@ from spirotrace.model import ObservationKey, ReadMethod, ValueState
 from spirotrace.resolve import (
     STATUSES,
     apply_event,
+    live_events,
     merge_events,
     resolve_records,
 )
@@ -346,3 +347,96 @@ def test_confirming_what_cannot_be_read_does_not_make_it_a_value() -> None:
     v = res.values[key(P.FVC, R.Z)]
     assert v.status == "confirmed" and v.open_severity == "error"
     assert not v.usable and not v.kept_on_confirmation
+
+
+# --- rules that could not be rerun, and answers on another reading ------------------
+
+
+def test_gli_flags_stand_when_the_gli_rules_cannot_be_rerun() -> None:
+    """Without R at export the gli rules do not run, and every gli flag of the raw
+    run was written as cleared: the values read as accepted."""
+    from spirotrace.checks import check_records
+
+    store = store_of({**CONSISTENT, **DEMO})
+    far = {("11|pre", "FEV1"): GliRange(4.2, 4.2, 3.5, 3.7, 2.4, 2.6)}
+    with_r = check_records(store.records, default_settings(), gli_results=far)
+    store.flags = list(with_r.flags)
+    gli = [f for f in store.flags if f.layer == "gli" and f.severity.value != "confirm"]
+    assert gli, "the test needs an open gli flag in the raw run"
+    res = resolve_records(store, merge_events([]), default_settings())  # no R
+    assert res.check.rules_not_run
+    kept = [r for r in res.flags_resolved if r.flag.layer == "gli"]
+    assert {r.change for r in kept} == {"not_rerun"}
+    assert not [r for r in res.flags_resolved if r.change == "cleared"]
+    flagged = gli[0].keys[0]
+    assert res.values[flagged].status == "open_flag"
+    assert gli[0].flag_key in {f.flag_key for f in res.open_flags("11")}
+    # with R the same resolve reruns them: nothing is carried
+    again = resolve_records(
+        store, merge_events([]), default_settings(), gli_results=far
+    )
+    assert "not_rerun" not in {r.change for r in again.flags_resolved}
+
+
+def seen(seq: int, action: str, before: str, value: str = "") -> Event:
+    e = ev(seq, action, value)
+    return Event(
+        e.event_id,
+        e.sequence,
+        e.time,
+        e.reviewer,
+        e.record_id,
+        e.key,
+        e.action,
+        e.value,
+        before_raw=before,
+        note=e.note,
+    )
+
+
+def resolved_live(store, events):
+    live, stale = live_events(events, store)
+    res = resolve_records(store, merge_events(live), default_settings())
+    res.stale = stale
+    return res
+
+
+@pytest.mark.parametrize("action", ["as_read", "exclude", "struck"])
+def test_an_answer_that_rested_on_another_reading_is_set_aside(action: str) -> None:
+    """The reviewer confirmed 3.05; a later run reads 3.50 in the same place. The
+    confirmation was applied to the new number with nothing said."""
+    store = store_of({**CONSISTENT, (P.FEV1, R.PRE): "3.50"})
+    res = resolved_live(store, [seen(1, action, "3.05")])
+    v = res.values[key()]
+    assert v.status in ("accepted_unflagged", "open_flag") and v.last_event_id == ""
+    assert v.resolved.raw_text == "3.50" and not v.resolved.struck
+    assert [e.event_id for e in res.stale] == [f"{1:032x}"]
+    # the same answer on the reading it was given for is applied
+    same = resolved_live(store, [seen(1, action, "3.50")])
+    assert same.stale == [] and same.values[key()].last_event_id == f"{1:032x}"
+
+
+def test_a_typed_value_does_not_depend_on_what_was_read() -> None:
+    store = store_of({**CONSISTENT, (P.FEV1, R.PRE): "3.50"})
+    res = resolved_live(store, [seen(1, "typed", "3.05", "3.05")])
+    assert res.stale == [] and res.values[key()].status == "corrected"
+    struck = resolved_live(store, [seen(1, "struck", "3.05", "3.05")])
+    assert struck.stale == [] and struck.values[key()].resolved.struck
+
+
+def test_an_answer_with_no_recorded_text_or_no_key_is_never_set_aside() -> None:
+    store = store_of(CONSISTENT)
+    gone = key(P.PEF)
+    orphan = Event(
+        f"{2:032x}",
+        2,
+        "2026-11-02T10:02:00+13:00",
+        "KH",
+        "11",
+        gone.to_string(),
+        "as_read",
+        "",
+        before_raw="9.9",
+    )
+    live, stale = live_events([ev(1, "as_read"), orphan], store)
+    assert len(live) == 2 and stale == []

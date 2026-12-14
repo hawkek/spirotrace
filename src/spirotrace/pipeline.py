@@ -41,7 +41,7 @@ from spirotrace.layouts import (
 from spirotrace.layouts import conditions as cond
 from spirotrace.model import Page, ReadMethod, Record, TextSource
 from spirotrace.privacy import SHARE_DIR
-from spirotrace.resolve import Resolved, merge_events, resolve_records
+from spirotrace.resolve import Resolved, live_events, merge_events, resolve_records
 from spirotrace.rspiro import RspiroBridge
 from spirotrace.store import (
     LOCKED_NOTICE,
@@ -418,8 +418,15 @@ class ExportResult:
                 "program and still hold the previous export (named below); close "
                 "and export again"
             )
+        aside = len(self.resolved.stale)
+        events = self.resolved.events_count + aside
+        out.append(f"events: {events} ({len(self.resolved.orphans)} orphan)")
+        if aside:
+            out.append(
+                f"answers set aside: {aside} (the value was read differently "
+                "after the answer; open again in review)"
+            )
         out += [
-            f"events: {self.resolved.events_count} ({len(self.resolved.orphans)} orphan)",
             f"reviewers: {len(self.resolved.reviewers)}",
             f"reviewer disagreements: {len(self.resolved.disagreements)}",
             "resolved values by status:",
@@ -485,10 +492,12 @@ def export_project(
         sessions = read_sessions(project_dir / REVIEW_DIR, notices.append)
     except StoreError as exc:
         raise PipelineError(f"nothing was exported: {exc}") from exc
-    merged = merge_events(events)
+    live, stale = live_events(events, store)
+    merged = merge_events(live)
     if bridge is None:
         bridge = RspiroBridge.from_settings_path(settings.tools.rscript)
     resolved = resolve_records(store, merged, settings, bridge=bridge)
+    resolved.stale = stale
     derived = derive_records(resolved, settings, bridge=bridge)
     fields = outputs_stamp_fields(store.stamp, events, derived.rspiro_version)
     out_dir.mkdir(parents=True, exist_ok=True)

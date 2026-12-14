@@ -87,6 +87,7 @@ def base_vocabulary(extra: Iterable[str] = ()) -> frozenset[str]:
             "new",
             "cleared",
             "unchanged",
+            "not_rerun",
             "computed",
         )
     )

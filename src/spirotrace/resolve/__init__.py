@@ -4,7 +4,7 @@
 its output; nothing here imports ``review``.
 """
 
-from .events import MergedEvents, merge_events
+from .events import MergedEvents, live_events, merge_events
 from .values import (
     STATUSES,
     UNUSABLE_STATUSES,
@@ -25,6 +25,7 @@ __all__ = [
     "ResolvedValue",
     "apply_event",
     "highest",
+    "live_events",
     "merge_events",
     "resolve_records",
 ]

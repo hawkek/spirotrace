@@ -337,6 +337,7 @@ def build_tables(
         )
     effort.append(("open reviewer disagreements", str(len(resolved.disagreements))))
     effort.append(("orphan events", str(len(resolved.orphans))))
+    effort.append(("answers set aside", str(len(resolved.stale))))
     t.effort = effort
 
     # --- completeness per wide column and layout ---
@@ -583,6 +584,11 @@ def build_tables(
         t.warnings.append(
             f"{len(resolved.orphans)} review event(s) point at keys no longer in the store"
         )
+    if resolved.stale:
+        t.warnings.append(
+            f"{len(resolved.stale)} answer(s) set aside: the value was read "
+            "differently after the answer"
+        )
     if unreadable:
         t.warnings.append(f"{unreadable} file(s) could not be read")
     if derived.not_run_reason:
@@ -768,6 +774,7 @@ FIXED_WORDING: str = (
     "settings hash code version tesseract rspiro absent not used none events reviewers reviewer "
     "answers wall-clock minutes sessions reviewed median per record first shown to last answer "
     "sum of per-save seconds save one or several open disagreements orphan any all resting on an open check "
+    "set aside the value was read differently after the answer "
     "review minutes first value shown to session end sessions with no answers outside any recorded "
     "not computed near miss agree disagree pattern vs report_pattern pattern_gli pattern_gli_global observations "
     "free_text_derived second OCR kept on confirmation error values"
