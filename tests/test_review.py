@@ -719,3 +719,105 @@ def test_a_small_box_inside_a_large_one_stays_on_top(served) -> None:
     assert ".cell:hover" in html and "z-index: 3" not in html
     # values that share one spot (two fields read from one line) are listed on a click
     assert "function valuesAt" in html and "values recorded at this spot" in html
+
+
+# --- browsing one value across every record ---------------------------------------------
+
+
+def test_browse_lists_one_value_of_every_record_flagged_or_not(tmp_path: Path) -> None:
+    folder, store = ran_project(tmp_path)
+    svc = ReviewService(folder, load_settings(folder), store, "KH")
+    flagged = svc.queue()[0]
+    neighbour = ObservationKey.from_string(flagged.to_json()["row"][0]["key"])
+    # every value the records hold can be chosen, with how many records have it
+    on_offer = {(v["parameter"], v["role"]): v["n"] for v in svc.values()}
+    assert on_offer[(neighbour.parameter.value, neighbour.column_role.value)] == 2
+    assert on_offer[(flagged.key.parameter.value, flagged.key.column_role.value)] == 2
+    assert [v["name"] for v in svc.values()] == sorted(v["name"] for v in svc.values())
+
+    # a value nothing flags: one item per record, in record order
+    wanted = (neighbour.parameter, neighbour.column_role)
+    listed = svc.items(browse=wanted)
+    assert [it["record_id"] for it in listed] == ["11", "12"]
+    assert {(it["parameter"], it["role"]) for it in listed} == {
+        (wanted[0].value, wanted[1].value)
+    }
+    assert all(it["flags"] == [] and not it["answered"] for it in listed)
+    # a flagged value is listed with its flags
+    both = svc.items(browse=(flagged.key.parameter, flagged.key.column_role))
+    assert [it["record_id"] for it in both] == ["11", "12"]
+    assert all(it["flags"] for it in both)
+    # looking adds nothing to the queue and writes nothing
+    assert len(svc.queue()) == 2 and read_events(folder / "review") == []
+
+    # an answer keeps the value in the list, marked as answered
+    out = svc.answer({"record_id": "11", "key": listed[0]["key"], "answer": "="})
+    assert out["ok"] and out["action"] == "as_read"
+    listed = svc.items(browse=wanted)
+    assert [it["answered"] for it in listed] == [True, False]
+    assert listed[0]["mine"]["action"] == "as_read"
+    # a value no record holds
+    assert svc.items(browse=(P.TLC, R.POST)) == []
+
+
+def test_a_value_read_from_the_comments_is_shown_on_the_comments_block(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    folder, store = ran_project(tmp_path)
+    rec = store.records[0]
+    boxed = next(o for o in rec.observations.values() if o.bbox is not None)
+
+    def put(parameter, text: str, bbox) -> ObservationKey:
+        k = replace(boxed.key, parameter=parameter, column_role=R.MEASURED)
+        rec.observations[k] = replace(
+            boxed,
+            key=k,
+            raw_text=text,
+            parsed_value=None,
+            parsed_text=text,
+            unit=None,
+            printed_form=None,
+            bbox=bbox,
+        )
+        return k
+
+    put(P.TECHNICAL_COMMENTS, "Spirometry is normal. Done.", (0.1, 0.6, 0.9, 0.8))
+    k = put(P.INTERPRETATION_SPIROMETRY, "normal", None)
+    svc = ReviewService(folder, load_settings(folder), store, "KH")
+    (it,) = [
+        i
+        for i in svc.items(browse=(P.INTERPRETATION_SPIROMETRY, R.MEASURED))
+        if i["record_id"] == rec.record_id
+    ]
+    # no box of its own, so the comments block of its page is the picture
+    assert it["has_image"] and it["borrowed_box"]
+    assert svc.snippet_png(rec.record_id, k.to_string())[:4] == b"\x89PNG"
+    assert svc.page_png(rec.record_id, k.to_string())[:4] == b"\x89PNG"
+    # a value with its own box says so, and a number with no box borrows nothing
+    own = svc.item(rec.record_id, boxed.key.to_string())
+    assert own["has_image"] and not own["borrowed_box"]
+    bare = replace(boxed.key, parameter=P.TLC, column_role=R.PRE)
+    rec.observations[bare] = replace(boxed, key=bare, bbox=None)
+    assert not svc.item(rec.record_id, bare.to_string())["has_image"]
+    with pytest.raises(ReviewError, match="no box"):
+        svc.snippet_png(rec.record_id, bare.to_string())
+
+
+def test_server_serves_the_values_and_a_browsed_list(served) -> None:
+    _folder, svc, _server, client, _done, _t = served
+    values = client.json("/values")["values"]
+    assert values == svc.values() and values
+    v = values[0]
+    listed = client.json(f"/items?browse={v['parameter']}:{v['role']}")["items"]
+    assert len(listed) == v["n"]
+    assert {(it["parameter"], it["role"]) for it in listed} == {
+        (v["parameter"], v["role"])
+    }
+    for bad in ("nonsense", "FEV1:not_a_role", "not_a_parameter:pre"):
+        with pytest.raises(urllib.error.HTTPError) as err:
+            client.get(f"/items?browse={bad}")
+        assert err.value.code == 400
+    html = client.get("/").read().decode("utf-8")
+    assert 'id="browse"' in html

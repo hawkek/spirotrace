@@ -33,6 +33,7 @@ from spirotrace.checks import Flag, Severity
 from spirotrace.checks.rules_gli import DIFFUSION, GLI_PARAM
 from spirotrace.config import Settings
 from spirotrace.model import (
+    FREE_TEXT_PARAMETERS,
     TRIAL_ROLES,
     ColumnRole,
     Observation,
@@ -122,6 +123,28 @@ def shown_value(obs: Observation) -> str:
     return obs.parsed_text or ""
 
 
+def box_source(rec: ReadRecord, key: ObservationKey) -> Observation | None:
+    """The observation whose box shows ``key`` on the page, or None.
+
+    A value read out of the comments (an interpretation finding, a stated
+    pattern that is not on the page) has no box of its own; the comments block
+    of its page is where the reviewer has to look, so that block is shown.
+    """
+    obs = rec.observations[key]
+    if obs.bbox is not None:
+        return obs
+    if key.parameter not in FREE_TEXT_PARAMETERS:
+        return None
+    for other, block in rec.observations.items():
+        if (
+            other.parameter is Parameter.TECHNICAL_COMMENTS
+            and other.page == key.page
+            and block.bbox is not None
+        ):
+            return block
+    return None
+
+
 def _event_json(e: Event) -> dict[str, str]:
     return {
         "reviewer": e.reviewer,
@@ -158,6 +181,8 @@ class QueueItem:
     kind: str
     template_version: int = 1
     open_severity: str = ""
+    borrowed_box: bool = False
+    """The box shown is the comments block's: the value has none of its own."""
     answered: bool = field(init=False)
 
     def __post_init__(self) -> None:
@@ -214,6 +239,7 @@ class QueueItem:
             "answered": self.answered,
             "open_severity": self.open_severity,
             "has_image": self.bbox is not None,
+            "borrowed_box": self.borrowed_box,
         }
 
 
@@ -322,6 +348,7 @@ def build_queue(
             suggestion = next(
                 (f.suggestion.value for f in key_flags if f.suggestion is not None), ""
             )
+            shown = box_source(rec, key)
             items.append(
                 QueueItem(
                     record_id=rec.record_id,
@@ -354,10 +381,11 @@ def build_queue(
                         for r, e in sorted(answers.items())
                         if r != reviewer
                     ],
-                    bbox=obs.bbox,
+                    bbox=None if shown is None else shown.bbox,
                     kind=kind_of(key.parameter).value,
                     template_version=obs.template_version,
                     open_severity=still_open.get(key, ""),
+                    borrowed_box=shown is not None and shown is not obs,
                 )
             )
     items.sort(key=QueueItem.sort_key)

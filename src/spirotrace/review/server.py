@@ -21,7 +21,7 @@ import json
 import threading
 import uuid
 import webbrowser
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -38,7 +38,13 @@ from spirotrace.checks import Flag
 from spirotrace.config import Settings
 from spirotrace.ingest import render_page
 from spirotrace.ingest.second_ocr import crop_box
-from spirotrace.model import ModelError, ObservationKey, Page
+from spirotrace.model import (
+    ColumnRole,
+    ModelError,
+    ObservationKey,
+    Page,
+    Parameter,
+)
 from spirotrace.resolve import apply_event, merge_events, resolve_records
 from spirotrace.rspiro import RspiroBridge
 from spirotrace.store import (
@@ -58,6 +64,7 @@ from .pageview import build_page_view
 from .queue import (
     CoreField,
     QueueItem,
+    box_source,
     build_queue,
     is_gli_input,
     raw_open_flags,
@@ -70,6 +77,8 @@ REVIEW_DIR = "review"
 SNIPPET_DPI = 300
 SNIPPET_MARGIN = 1.5
 """Margin around the cell, in cell heights."""
+SNIPPET_MARGIN_MOST = 0.04
+"""The margin around a cell is never more than this share of the page height."""
 PAGE_VIEW_WIDTH = 1400
 PAGE_IMAGE_WIDTH = 2000
 """The page view's image: wide enough to read small print when zoomed in."""
@@ -148,15 +157,72 @@ class ReviewService:
                 core_only=self.core_only,
             )
 
+    def values(self) -> list[dict[str, Any]]:
+        """Every value the records hold that can be browsed: its name and how
+        many cells there are of it (a trial column counts once per trial)."""
+        n: Counter[tuple[Parameter, ColumnRole]] = Counter(
+            (key.parameter, key.column_role)
+            for rec in self.store.records
+            for key in rec.observations
+        )
+        listed = [
+            {
+                "parameter": parameter.value,
+                "role": role.value,
+                "name": f"{parameter.value} · {role.value}",
+                "n": count,
+            }
+            for (parameter, role), count in n.items()
+        ]
+        return sorted(listed, key=lambda v: str(v["name"]).lower())
+
+    def browse(self, parameter: Parameter, role: ColumnRole) -> list[QueueItem]:
+        """One value for every record that holds it, in record order, flagged or
+        not and answered or not: for reading through a single value (the
+        interpretation, say) across the whole dataset. Nothing joins the queue;
+        an answer given here is an ordinary event."""
+        keys = [
+            key
+            for rec in self.store.records
+            for key in rec.observations
+            if key.parameter is parameter and key.column_role is role
+        ]
+        wanted = set(keys)
+        with self._lock:
+            q = build_queue(
+                self.store,
+                self.open_flags,
+                merge_events(self.events),
+                self.reviewer,
+                self.core_fields,
+                also=keys,
+            )
+        listed = [it for it in q if it.key in wanted]
+        listed.sort(
+            key=lambda it: (
+                record_sort_key(it.record_id),
+                it.page,
+                it.key.display_position,
+            )
+        )
+        return listed
+
     def items(
-        self, *, show_answered: bool = False, still_error: bool = False
+        self,
+        *,
+        show_answered: bool = False,
+        still_error: bool = False,
+        browse: tuple[Parameter, ColumnRole] | None = None,
     ) -> list[dict[str, Any]]:
         """The queue as JSON: unanswered items, all items, or the still-an-error list.
 
         ``still_error`` lists every cell an error rule still names after the
         answers, answered or not: an answered one is in the dataset with its
-        error on record, an unanswered one is blank.
+        error on record, an unanswered one is blank. ``browse`` lists one value
+        for every record instead of the queue (see :meth:`browse`).
         """
+        if browse is not None:
+            return [it.to_json() for it in self.browse(*browse)]
         if still_error:
             return [it.to_json() for it in self.queue() if it.open_severity == "error"]
         return [it.to_json() for it in self.queue() if show_answered or not it.answered]
@@ -330,17 +396,18 @@ class ReviewService:
         self, record_id: str, key_string: str
     ) -> tuple[Image.Image, tuple[int, int, int, int]]:
         rec, key = self._lookup(record_id, key_string)
-        obs = rec.observations[key]
-        if obs.bbox is None:
+        shown = box_source(rec, key)
+        if shown is None:
             raise ReviewError("this cell has no box on the page")
         img, page = self._page_image(key.file_hash, key.page)
-        return img, crop_box(obs, page, img.size, margin_x=0, margin_y=0)
+        return img, crop_box(shown, page, img.size, margin_x=0, margin_y=0)
 
     def snippet_png(self, record_id: str, key_string: str) -> bytes:
         """The cell with a margin of 1.5 cell heights around it, boxed."""
         img, (x0, y0, x1, y1) = self._cell_box(record_id, key_string)
-        m = int(max(8, (y1 - y0) * SNIPPET_MARGIN))
         w, h = img.size
+        # a comments block is tall: its margin is capped, or the crop is the page
+        m = int(max(8, min((y1 - y0) * SNIPPET_MARGIN, h * SNIPPET_MARGIN_MOST)))
         crop = img.crop(
             (max(0, x0 - m), max(0, y0 - m), min(w, x1 + m), min(h, y1 + m))
         )
@@ -454,6 +521,17 @@ class ReviewService:
         return {"answers": self.answers, "started": self.started, "ended": ended}
 
 
+def _browse_of(text: str) -> tuple[Parameter, ColumnRole] | None:
+    """``parameter:role`` from the page's browse choice; empty means the queue."""
+    if not text:
+        return None
+    parameter, _, role = text.partition(":")
+    try:
+        return Parameter(parameter), ColumnRole(role)
+    except ValueError:
+        raise ReviewError("no such value to browse") from None
+
+
 def _png(img: Image.Image) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -528,9 +606,12 @@ def _handler_for(service: ReviewService, stop: Callable[[], None]) -> type:
                             "items": service.items(
                                 show_answered=q.get("answered") == "1",
                                 still_error=q.get("still") == "1",
+                                browse=_browse_of(q.get("browse", "")),
                             )
                         },
                     )
+                elif route == "/values":
+                    self._json(HTTPStatus.OK, {"values": service.values()})
                 elif route == "/item":
                     one = service.item(q.get("record", ""), q.get("key", ""))
                     self._json(HTTPStatus.OK, {"item": one})
