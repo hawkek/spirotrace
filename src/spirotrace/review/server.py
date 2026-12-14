@@ -11,7 +11,9 @@ logs a request line (they carry record ids).
 
 Rerun scope (G2 answer 7): the record rules on every answer; the gli rules
 only when the answered key is a gli input and a bridge is configured; the
-cohort rules at export. Flags of a layer not rerun are kept from before.
+cohort rules at export. Flags of a layer not rerun are kept from before, and
+so are the gli flags when R is configured but its run fails: a run that
+produced nothing says nothing about the values.
 """
 
 from __future__ import annotations
@@ -106,6 +108,8 @@ class ReviewService:
     core_fields: tuple[CoreField, ...] = ()
     core_only: bool = False
     render: Callable[[bytes, int, int, int], Image.Image] = render_page
+    notice: Console | None = None
+    """Told what the start is doing and what did not run (counts only)."""
     events: list[Event] = field(default_factory=list)
     open_flags: dict[str, list[Flag]] = field(default_factory=dict)
     session_id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -131,6 +135,12 @@ class ReviewService:
             self.open_flags = raw_open_flags(self.store)
         else:
             # answers from earlier sessions: the queue starts from the rerun
+            say = self.notice or (lambda _m: None)
+            n = merged.count
+            say(
+                f"rerunning the rules over {n} answer{'' if n == 1 else 's'} so far"
+                + (" (the GLI recalculation in R)" if self.bridge else "")
+            )
             resolved = resolve_records(
                 self.store, merged, self.settings, bridge=self.bridge
             )
@@ -138,11 +148,19 @@ class ReviewService:
                 r.record_id: resolved.open_flags(r.record_id)
                 for r in self.store.records
             }
-            if self.bridge is None:
-                # gli flags cannot be rerun without R: keep the raw run's
+            if self.bridge is None or resolved.check.rules_not_run:
+                # no R, or R failed: the gli flags were not rerun, so the raw
+                # run's stand (a failed run must not read as flags cleared)
                 raw = raw_open_flags(self.store)
                 for rid, flags in self.open_flags.items():
                     flags.extend(f for f in raw.get(rid, ()) if f.layer == "gli")
+                if self.bridge is not None:
+                    say(
+                        f"rspiro did not run ({resolved.check.not_run_reason}): "
+                        "gli flags kept as run"
+                    )
+        # review time starts when the queue is ready, not while R recalculates
+        self.started = now_iso()
 
     # --- the queue ------------------------------------------------------------------
 
@@ -353,13 +371,15 @@ class ReviewService:
     def _rerun(self, record_id: str, key: ObservationKey) -> None:
         """The record's rules over its resolved values; layers not rerun are kept."""
         bridge = self.bridge if is_gli_input(key) else None
-        kept_layers = {"cohort"} | (set() if bridge is not None else {"gli"})
         with self._lock:
             merged = merge_events(self.events)
             previous = list(self.open_flags.get(record_id, ()))
         resolved = resolve_records(
             self.store, merged, self.settings, bridge=bridge, record_ids=[record_id]
         )
+        # the gli rules did not run when no bridge was asked for or R failed
+        gli_not_run = bridge is None or bool(resolved.check.rules_not_run)
+        kept_layers = {"cohort"} | ({"gli"} if gli_not_run else set())
         fresh = [
             f for f in resolved.open_flags(record_id) if f.layer not in kept_layers
         ]
@@ -727,6 +747,7 @@ def serve_review(
         bridge=bridge,
         core_fields=tuple(core_fields),
         core_only=core_only,
+        notice=say,
     )
     server = ReviewServer(service, port)
     c = service.counts()

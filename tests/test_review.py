@@ -18,7 +18,8 @@ from checks_helpers import HASH, P, R, cells, run
 from test_pipeline import fake_reader, project
 
 from spirotrace import cli
-from spirotrace.config import load_settings
+from spirotrace.checks import Flag, Severity
+from spirotrace.config import default_settings, load_settings
 from spirotrace.layouts import conditions as cond
 from spirotrace.model import ObservationKey
 from spirotrace.pipeline import run_project
@@ -34,6 +35,8 @@ from spirotrace.review import (
     raw_open_flags,
     record_sort_key,
 )
+from spirotrace.review import server as review_server
+from spirotrace.rspiro import RspiroError
 from spirotrace.store import Event, RawStore, ReadRecord, read_events, read_sessions
 
 LAYOUT = "layout_x"
@@ -327,6 +330,96 @@ def test_service_starts_from_the_rerun_when_events_exist(tmp_path: Path) -> None
     # the other reviewer sees record 11's error gone and 12's still open
     assert [i.record_id for i in again.queue()] == ["12"]
     assert again.counts()["answers"] == 0
+
+
+class FailingBridge:
+    """Rscript is configured but the run fails (a timeout, a crash)."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def compute(self, subjects):
+        self.calls += 1
+        raise RspiroError("Rscript exit 1: simulated")
+
+
+def gli_project(
+    tmp_path: Path,
+) -> tuple[Path, RawStore, ObservationKey, ObservationKey]:
+    """A record whose raw run left a gli error on its z cell; (.., FEV1 key, z key)."""
+    rec = cells(
+        {
+            (P.SEX, R.MEASURED): "Female",
+            (P.AGE, R.MEASURED): "24",
+            (P.HEIGHT, R.MEASURED): "172.5",
+            (P.REFERENCE_SPIROMETRY, R.MEASURED): "GLI 2012 Caucasian",
+            (P.FEV1, R.PRE): "3.85",
+            (P.FVC, R.PRE): "4.50",
+            (P.FEV1, R.Z): "-3.90",
+        }
+    )
+    z = ObservationKey(HASH, 1, LAYOUT, P.FEV1, R.Z, 1)
+    gli = Flag("gli.z_disagrees", "gli", Severity.ERROR, "11", (z,), 1, "synthetic")
+    store = RawStore(
+        records=[ReadRecord(rec.record, dict(rec.observations), list(rec.conditions))],
+        flags=[*run(rec), gli],
+        file_names={HASH: "11.pdf"},
+    )
+    (tmp_path / "review").mkdir()
+    return tmp_path, store, key(P.FEV1, R.PRE), z
+
+
+def test_gli_flags_are_kept_when_r_is_configured_but_fails(tmp_path: Path) -> None:
+    # a failed R run says nothing about the values: its flags must not read as cleared
+    folder, store, fev1, z = gli_project(tmp_path)
+    bridge = FailingBridge()
+    svc = ReviewService(folder, default_settings(), store, "KH", bridge=bridge)
+
+    def z_open(s: ReviewService) -> bool:
+        return any(it.key == z and it.open_severity == "error" for it in s.queue())
+
+    assert z_open(svc)
+    svc.answer({"record_id": "11", "key": fev1.to_string(), "answer": "="})
+    assert bridge.calls == 1 and z_open(svc)
+    # and at the next start, where every record is rerun
+    notices: list[str] = []
+    again = ReviewService(
+        folder, default_settings(), store, "KH", bridge=bridge, notice=notices.append
+    )
+    assert bridge.calls == 2 and z_open(again)
+    assert any("rspiro did not run" in n for n in notices)
+    # as when no R is configured at all
+    assert z_open(ReviewService(folder, default_settings(), store, "KH"))
+
+
+def test_the_session_starts_once_the_queue_is_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the rerun at start can take minutes in R: waiting for it is not review time
+    folder, store, fev1, _z = gli_project(tmp_path)
+    first = ReviewService(folder, default_settings(), store, "KH")
+    first.answer({"record_id": "11", "key": fev1.to_string(), "answer": "="})
+    clock = iter(f"2026-12-14T10:00:{s:02d}+13:00" for s in range(60))
+    monkeypatch.setattr(review_server, "now_iso", lambda: next(clock))
+    seen: list[str] = []
+
+    class SlowBridge:
+        def compute(self, subjects):
+            seen.append(review_server.now_iso())
+            return {}
+
+    notices: list[str] = []
+    svc = ReviewService(
+        folder,
+        default_settings(),
+        store,
+        "KH",
+        bridge=SlowBridge(),
+        notice=notices.append,
+    )
+    assert seen and svc.started > seen[-1]
+    # the wait is announced before it starts, in counts only
+    assert notices and "1 answer" in notices[0]
 
 
 def test_withdraw_reopens_the_item(tmp_path: Path) -> None:
