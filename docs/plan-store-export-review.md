@@ -62,6 +62,7 @@ my_study/
   review/
     events_<initials>.csv        checkpoint 3: one append-only file per reviewer
     sessions_<initials>.csv      review sessions: wall-clock start and end
+    seen_<initials>.csv          record problems the reviewer marked as seen
   profiles/<name>.toml           optional ablation switches
   runs/<name>/                   the same raw/ and outputs layout for a profile run
   share/                         written only by the export guard
@@ -177,6 +178,16 @@ treats empty and unreadable differently), and `exclude` produces the
 `answers`. The review-minutes endpoint uses wall-clock time (session start to
 end, and per record first shown to last answer), so that it compares with the
 coders' start and end cells; `elapsed_ms` is the per-answer figure.
+
+`review/seen_<initials>.csv` (added 14 December 2026) is appended when the
+reviewer marks as seen a problem that names no value (a record-level flag),
+with `time`, `reviewer`, `record_id`, `issue_id` (the worklist's id of the
+problem: several flags of one rule on a record share a flag key, so the id
+also takes the page and the message), `flag_key`, `rule_id` and `session_id`.
+It is not an event: no value is answered, nothing in resolve, the export or
+the QC report reads it, and the flag stays open in the outputs. It only takes
+the problem off that reviewer's worklist, in this session and later ones. A
+seen file that cannot be read is passed over with a notice.
 
 Amended 14 December 2026: a session's start was stamped before the rules were
 rerun over the answers so far, which with R took minutes, so session start to
@@ -438,6 +449,44 @@ declared study list (14 October "Core fields" row); the package holds no study
 list, so the queue reads it from the reader module's `CORE_FIELDS` (pairs of
 parameter and column role) and refuses `--core-only` with a message when the
 reader declares none. `note` and `confirm` flags are never queued.
+
+**The worklist (amended 14 December 2026).** The page works from a worklist
+of issues instead of the queue of flagged cells: one issue per problem, with
+every value the problem involves, each boxed and numbered on one picture of
+the page (`GET /issueimage`) and answered together (`POST /answers`: every
+answer is checked before any is written, each is its own event, all are
+appended in one write so that a failed write saves none, the record is rerun
+once, and the time spent is recorded on the first event, so the QC report's
+seconds per answer are seconds per save for these). An issue is
+
+- an open error or check flag, with or without keys. The post-derive rules
+  (the stated pattern and the bronchodilator statement against the computed
+  ones, pattern not computed) are worked out in review as the export works
+  them out, without R, at the start and for a record after each answer, so
+  they are reviewed before the export and not found after it;
+- a `not_on_page` place of a value the reader did not find, when no flag
+  names it;
+- an abnormal result to confirm: a derived row below the lower limit of
+  normal (FEV1/FVC, FVC, FEV1, TLC) or a positive bronchodilator response,
+  and DLCO and KCO below their limit, for which no row is derived, judged by
+  the rule the derived rows use (the z-score against the same threshold when
+  it is usable, otherwise the value against the printed limit). These are
+  listed, not flagged: no rule, severity or output changes.
+
+Issues sit in five working groups, in working order: 1 blank or missing (an
+error, whose value is blank in the dataset until answered, and values not
+found), 2 numbers disagree (the consistency, gli and free-text layers), 3
+unusual value (range and cohort), 4 reading check (the rest), 5 abnormal,
+confirm (last, because correcting errors changes what is abnormal). An issue
+is done when its flag has cleared, when the reviewer has answered every value
+it names, or, for a flag with no keys, when the reviewer has marked it as seen
+(`POST /seen`, section 3.4). A done issue stays listed, ticked, and says
+whether its check still names it. An event's `open_rules` now also holds the
+post-derive rules open on the answered value. The page also
+looks up a record (everything left on it, then every value it holds) and one
+value for every record (the browse list). `GET /issues`, `/issue` and `/cells`
+serve these as JSON. The queue page and its endpoints are unchanged and served
+at `/classic`.
 
 **Snippet.** `GET /snippet?record=..&key=..` renders the page at 300 dpi on
 demand (one render at a time, the last few pages kept in memory) and crops
