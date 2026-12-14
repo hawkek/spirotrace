@@ -134,7 +134,7 @@ macOS or Linux:
 ~/spirotrace-env/bin/spirotrace review --project "/path/to/study" --reviewer AB
 ```
 
-Your browser opens the review queue. Click **all values on this page** in the top bar to open the page view. To read one value through for every record (the stated interpretation, for example), choose it in the **browse** list in the top bar. A value the reader did not find on a record is listed as `not_on_page` and shown on the whole page; type what the page says and press Enter. If the browser does not open, copy the address the command prints (it starts `http://127.0.0.1:`) into your browser.
+Your browser opens the review screen. Click **page view** in the top bar to open the page view. To look at one record, choose it in the record list in the top bar: the left side then lists everything still to check on it and, below that, every value read from it. To read one value through for every record (the stated interpretation, for example), choose it in the list beside the record list. A value the reader did not find on a record is listed as `not on page` and shown on the whole page; type what the page says and press Enter. If the browser does not open, copy the address the command prints (it starts `http://127.0.0.1:`) into your browser.
 
 A line saying `rspiro: absent` is expected and harmless.
 
@@ -161,7 +161,7 @@ A line saying `rspiro: absent` is expected and harmless.
 
 ### Looking is safe; answering is not neutral
 
-The page view writes nothing. Clicking a box takes you to the review queue, where you could type an answer. Please do not, unless you have agreed it with the data holder:
+The page view writes nothing. Clicking a box takes you to the review screen, where you could type an answer. Please do not, unless you have agreed it with the data holder:
 
 - An answer is saved in your copy as `review/events_<your initials>.csv`.
 - If your answer differs from the data holder's, the value is marked as a reviewer disagreement, and a later export would leave it blank.
@@ -170,7 +170,7 @@ If you think a value is wrong, note the record, the page and the value's name an
 
 ### Step 6: finish
 
-Click **Finish session** in the review queue, or press `Ctrl` + `C` in the PowerShell or Terminal window. This adds one line to `review/sessions_<your initials>.csv` with the start and end time and stops the program.
+Click **Finish session** in the review screen, or press `Ctrl` + `C` in the PowerShell or Terminal window. This adds one line to `review/sessions_<your initials>.csv` with the start and end time and stops the program.
 
 ### What this setup cannot do
 

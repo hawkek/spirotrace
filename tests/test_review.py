@@ -481,7 +481,11 @@ def test_an_unflagged_cell_on_the_row_can_be_opened_and_corrected(
     assert out["ok"] and out["action"] == "typed"
     answered = [it for it in svc.queue() if it.answered]
     assert [it.key_string for it in answered] == [neighbour["key"]]
-    assert read_events(folder / "review")[0].open_rules == ""
+    # no rule of the flag queue names it; the post-derive check that the
+    # pattern cannot be computed does, and the event records what was open
+    assert read_events(folder / "review")[0].open_rules == (
+        "derived.pattern_not_computed"
+    )
     # the row now shows the correction beside what was read
     row = svc.item(flagged.record_id, flagged.key_string)["row"]
     assert [c["answer"] for c in row if c["key"] == neighbour["key"]] == ["3.71"]
@@ -560,8 +564,12 @@ def test_server_serves_page_items_images_and_answers(served) -> None:
     folder, _svc, _server, c, done, t = served
     with c.get("/") as r:
         html = r.read().decode("utf-8")
-    assert "spirotrace review" in html and "/answer" in html
-    assert 'id="stillError"' in html and "/items?still=1" in html
+    assert "spirotrace review" in html and "/answers" in html and "/issues" in html
+    # the flag queue of the earlier page is still served
+    with c.get("/classic") as r:
+        classic = r.read().decode("utf-8")
+    assert "/answer" in classic
+    assert 'id="stillError"' in classic and "/items?still=1" in classic
     items = c.json("/items")["items"]
     assert len(items) == 2 and items[0]["record_id"] == "11"
     status = c.json("/status")
@@ -648,7 +656,11 @@ def test_cli_review_runs_headless_and_refuses_without_a_store(
         == 0
     )
     out = capsys.readouterr().out
-    assert "queue: 2 items" in out and started["url"].startswith("http://127.0.0.1:")
+    assert (
+        "worklist: " in out
+        and "open for this reviewer" in out
+        and started["url"].startswith("http://127.0.0.1:")
+    )
     assert "session ended: 0 answers" in out
     # no record id on the console; the address carries a random port, so it goes first
     assert "11" not in out.replace(started["url"], "").replace("spirotrace 0", "")
@@ -912,8 +924,10 @@ def test_server_serves_the_values_and_a_browsed_list(served) -> None:
         with pytest.raises(urllib.error.HTTPError) as err:
             client.get(f"/items?browse={bad}")
         assert err.value.code == 400
+    assert 'id="browse"' in client.get("/classic").read().decode("utf-8")
+    # the worklist page lists the same values to read through
     html = client.get("/").read().decode("utf-8")
-    assert 'id="browse"' in html
+    assert 'id="value"' in html and "/issues?browse=" in html
 
 
 def test_a_value_not_found_on_the_page_is_shown_on_the_whole_page_and_answered(
@@ -949,5 +963,5 @@ def test_a_value_not_found_on_the_page_is_shown_on_the_whole_page_and_answered(
     (it,) = [i for i in svc.items(browse=wanted) if i["record_id"] == rec.record_id]
     assert it["answered"] and it["mine"]["value"] == "normal"
     # the page asks for the whole page for such a value
-    html = review_server.page_html()
-    assert 'it.value_state === "not_on_page"' in html
+    assert 'one.value_state === "not_on_page"' in review_server.page_html()
+    assert 'it.value_state === "not_on_page"' in review_server.page_html("classic.html")

@@ -269,7 +269,7 @@ def build_tables(
         rows,
     )
 
-    # --- review effort (wall-clock from sessions, per answer from elapsed_ms) ---
+    # --- review effort (wall-clock from sessions, per save from elapsed_ms) ---
     reviewers = sorted({e.reviewer for e in events} | {s["reviewer"] for s in sessions})
     t.reviewers = {r: i + 1 for i, r in enumerate(reviewers)}
     per_reviewer_events = Counter(e.reviewer for e in events)
@@ -326,9 +326,14 @@ def build_tables(
             )
         )
     if elapsed:
-        effort.append(("sum of per-answer seconds", f"{sum(elapsed) / 1000:.0f}"))
+        # the review worklist saves the answers on one issue together and times
+        # the save, so the unit is a save: one answer, or several saved together
+        effort.append(("sum of per-save seconds", f"{sum(elapsed) / 1000:.0f}"))
         effort.append(
-            ("median seconds per answer", f"{statistics.median(elapsed) / 1000:.1f}")
+            (
+                "median seconds per save (one or several answers)",
+                f"{statistics.median(elapsed) / 1000:.1f}",
+            )
         )
     effort.append(("open reviewer disagreements", str(len(resolved.disagreements))))
     effort.append(("orphan events", str(len(resolved.orphans))))
@@ -762,7 +767,7 @@ FIXED_WORDING: str = (
     "files that could not be read records pages blank without a text layer read by Tesseract "
     "settings hash code version tesseract rspiro absent not used none events reviewers reviewer "
     "answers wall-clock minutes sessions reviewed median per record first shown to last answer "
-    "sum of per-answer seconds open disagreements orphan any all resting on an open check "
+    "sum of per-save seconds save one or several open disagreements orphan any all resting on an open check "
     "review minutes first value shown to session end sessions with no answers outside any recorded "
     "not computed near miss agree disagree pattern vs report_pattern pattern_gli pattern_gli_global observations "
     "free_text_derived second OCR kept on confirmation error values"
