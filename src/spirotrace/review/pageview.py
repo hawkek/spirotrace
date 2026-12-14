@@ -143,9 +143,7 @@ def build_page_view(
         mine = answers.get(reviewer)
         box = None
         if obs.bbox is not None and page is not None:
-            x0, y0, x1, y1 = crop_box(
-                obs, page, (_GRID, _GRID), margin_x=0, margin_y=0
-            )
+            x0, y0, x1, y1 = crop_box(obs, page, (_GRID, _GRID), margin_x=0, margin_y=0)
             if x1 > x0 and y1 > y0:
                 box = [x0 / _GRID, y0 / _GRID, x1 / _GRID, y1 / _GRID]
         label = _LABEL[outcome]
@@ -170,9 +168,7 @@ def build_page_view(
                 }
                 for f in flags
             ],
-            "answer": ""
-            if mine is None
-            else f"{mine.action} {mine.value}".strip(),
+            "answer": "" if mine is None else f"{mine.action} {mine.value}".strip(),
             "other_answers": sum(1 for r in answers if r != reviewer),
             "struck": rv.resolved.struck,
             "marked": obs.marked,

@@ -4,7 +4,9 @@ An event is one reviewer's answer on one observation key. Files are only ever
 appended to, under a lock held for the append (``msvcrt.locking`` on Windows,
 ``fcntl.flock`` elsewhere); nothing edits a file of values in place. Session
 rows record wall-clock start and end per review session, which the review-
-minutes figure uses.
+minutes figure uses. A third file per reviewer, ``seen_<initials>.csv``, holds
+the record problems the reviewer marked as seen: problems that name no value,
+so there is nothing to answer and no event to write (14 December 2026).
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import os
 import re
 import sys
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +28,7 @@ from .csvio import Notice, Row, StoreError, read_rows
 EVENT_SCHEMA_VERSION = 1
 EVENT_FILE_RE = re.compile(r"^events_([A-Za-z0-9]{1,8})\.csv$")
 SESSION_FILE_RE = re.compile(r"^sessions_([A-Za-z0-9]{1,8})\.csv$")
+SEEN_FILE_RE = re.compile(r"^seen_([A-Za-z0-9]{1,8})\.csv$")
 REVIEWER_RE = re.compile(r"^[A-Za-z0-9]{1,8}$")
 
 ACTIONS: tuple[str, ...] = (
@@ -169,7 +172,11 @@ def reviewer_as_written(review_dir: Path, reviewer: str) -> str:
     if not review_dir.is_dir():
         return reviewer
     for path in sorted(review_dir.iterdir()):
-        m = EVENT_FILE_RE.match(path.name) or SESSION_FILE_RE.match(path.name)
+        m = (
+            EVENT_FILE_RE.match(path.name)
+            or SESSION_FILE_RE.match(path.name)
+            or SEEN_FILE_RE.match(path.name)
+        )
         if m is not None and m.group(1).lower() == reviewer.lower():
             return m.group(1)
     return reviewer
@@ -209,7 +216,8 @@ def _locked(f: IO[bytes]) -> Iterator[None]:
             fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
 
-def _append_row(path: Path, columns: tuple[str, ...], row: Row) -> None:
+def _append_rows(path: Path, columns: tuple[str, ...], rows: Sequence[Row]) -> None:
+    """Append the rows in one write under the lock: all of them or none."""
     path.parent.mkdir(parents=True, exist_ok=True)
     text = io.StringIO()
     w = csv.DictWriter(text, fieldnames=list(columns), lineterminator="\n")
@@ -217,9 +225,14 @@ def _append_row(path: Path, columns: tuple[str, ...], row: Row) -> None:
         f.seek(0, os.SEEK_END)
         if f.tell() == 0:
             w.writeheader()
-        w.writerow({c: row.get(c, "") for c in columns})
+        for row in rows:
+            w.writerow({c: row.get(c, "") for c in columns})
         f.write(text.getvalue().encode("utf-8"))
         f.flush()
+
+
+def _append_row(path: Path, columns: tuple[str, ...], row: Row) -> None:
+    _append_rows(path, columns, [row])
 
 
 def next_sequence(review_dir: Path, reviewer: str) -> int:
@@ -233,6 +246,23 @@ def next_sequence(review_dir: Path, reviewer: str) -> int:
 def append_event(review_dir: Path, event: Event) -> None:
     """Append one event to the reviewer's file (header written on first use)."""
     _append_row(events_path(review_dir, event.reviewer), Event.COLUMNS, event.to_row())
+
+
+def append_events(review_dir: Path, events: Sequence[Event]) -> None:
+    """Append one reviewer's events in a single write.
+
+    Answers saved together belong together: a write that fails leaves none of
+    them on file, not the first few.
+    """
+    if not events:
+        return
+    if len({e.reviewer for e in events}) != 1:
+        raise StoreError("events appended together must be one reviewer's")
+    _append_rows(
+        events_path(review_dir, events[0].reviewer),
+        Event.COLUMNS,
+        [e.to_row() for e in events],
+    )
 
 
 SESSION_COLUMNS: tuple[str, ...] = (
@@ -291,4 +321,72 @@ def read_sessions(review_dir: Path, notice: Notice = _no_notice) -> list[Row]:
     for path in sorted(review_dir.iterdir()):
         if SESSION_FILE_RE.match(path.name):
             out.extend(read_rows(path, SESSION_COLUMNS, notice))
+    return out
+
+
+SEEN_COLUMNS: tuple[str, ...] = (
+    "time",
+    "reviewer",
+    "record_id",
+    "issue_id",
+    "flag_key",
+    "rule_id",
+    "session_id",
+)
+
+
+def seen_path(review_dir: Path, reviewer: str) -> Path:
+    return review_dir / f"seen_{reviewer}.csv"
+
+
+def append_seen(
+    review_dir: Path,
+    reviewer: str,
+    record_id: str,
+    issue_id: str,
+    flag_key: str,
+    rule_id: str,
+    time: str,
+    session_id: str = "",
+) -> None:
+    """Record that ``reviewer`` looked at a record problem that names no value.
+
+    It changes no value and is no event: the flag stays as it is in every
+    output, and only the review worklist reads this file.
+    """
+    if not REVIEWER_RE.match(reviewer):
+        raise StoreError("reviewer must be 1 to 8 letters or digits")
+    _append_row(
+        seen_path(review_dir, reviewer),
+        SEEN_COLUMNS,
+        {
+            "time": time,
+            "reviewer": reviewer,
+            "record_id": record_id,
+            "issue_id": issue_id,
+            "flag_key": flag_key,
+            "rule_id": rule_id,
+            "session_id": session_id,
+        },
+    )
+
+
+def read_seen(review_dir: Path, notice: Notice = _no_notice) -> list[Row]:
+    """Every seen mark of every reviewer (missing folder: none).
+
+    A seen file that cannot be read (empty, or not in this format) is passed
+    over with a notice: the marks only shorten the worklist, so losing them
+    must not stop a review.
+    """
+    out: list[Row] = []
+    if not review_dir.is_dir():
+        return out
+    for path in sorted(review_dir.iterdir()):
+        if not SEEN_FILE_RE.match(path.name):
+            continue
+        try:
+            out.extend(read_rows(path, SEEN_COLUMNS, notice))
+        except StoreError:
+            # the file name holds initials: the console is counts only
+            notice("a seen-marks file could not be read; passed over")
     return out

@@ -14,10 +14,18 @@ only when the answered key is a gli input and a bridge is configured; the
 cohort rules at export. Flags of a layer not rerun are kept from before, and
 so are the gli flags when R is configured but its run fails: a run that
 produced nothing says nothing about the values.
+
+The page works from the worklist (``worklist.py``): one issue per problem with
+every value it involves, in working groups. The post-derive rules (stated
+pattern against the computed one, the bronchodilator statement) and the
+abnormal results are worked out here too, from the same resolved values the
+export uses, without R: at the start and for a record after each answer. The
+flag queue of the earlier page is still served, at ``/classic``.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import threading
@@ -33,11 +41,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from spirotrace import __version__
 from spirotrace.checks import Flag
 from spirotrace.config import Settings
+from spirotrace.derive import derive_records
 from spirotrace.ingest import render_page
 from spirotrace.ingest.second_ocr import crop_box
 from spirotrace.model import (
@@ -46,24 +55,28 @@ from spirotrace.model import (
     ObservationKey,
     Page,
     Parameter,
+    ValueState,
 )
-from spirotrace.resolve import apply_event, merge_events, resolve_records
+from spirotrace.resolve import Resolved, apply_event, merge_events, resolve_records
 from spirotrace.rspiro import RspiroBridge
 from spirotrace.store import (
     Event,
     RawStore,
-    append_event,
+    append_events,
+    append_seen,
     append_session,
     new_event_id,
     next_sequence,
     now_iso,
     read_events,
+    read_seen,
     reviewer_as_written,
 )
 
 from .answers import AnswerError, parse_answer
 from .pageview import build_page_view
 from .queue import (
+    QUEUED_SEVERITIES,
     CoreField,
     QueueItem,
     box_source,
@@ -72,6 +85,14 @@ from .queue import (
     raw_open_flags,
     record_sort_key,
     shown_value,
+)
+from .worklist import (
+    Abnormal,
+    Issue,
+    abnormal_results,
+    build_issues,
+    cell_name,
+    group_counts,
 )
 
 REPORTS_DIR = "reports"
@@ -86,6 +107,10 @@ PAGE_IMAGE_WIDTH = 2000
 """The page view's image: wide enough to read small print when zoomed in."""
 PAGE_CACHE = 4
 """Rendered pages kept in memory (the last few looked at)."""
+ISSUE_MARGIN = 2.5
+"""Margin around an issue's values on its picture, in cell heights."""
+ISSUE_BADGE = 44
+"""Diameter in pixels (at the snippet's 300 dpi) of the number beside a box."""
 BOX_COLOUR = (220, 40, 40)
 ALLOWED_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 
@@ -112,6 +137,11 @@ class ReviewService:
     """Told what the start is doing and what did not run (counts only)."""
     events: list[Event] = field(default_factory=list)
     open_flags: dict[str, list[Flag]] = field(default_factory=dict)
+    derived_flags: dict[str, list[Flag]] = field(default_factory=dict)
+    """Each record's open flags of the post-derive rules, worked out here."""
+    abnormal: dict[str, list[Abnormal]] = field(default_factory=dict)
+    seen: set[str] = field(default_factory=set)
+    """Ids of the record problems this reviewer marked as seen."""
     session_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     started: str = field(default_factory=now_iso)
     answers: int = 0
@@ -130,9 +160,19 @@ class ReviewService:
             self.project_dir / REVIEW_DIR, self.reviewer
         )
         self.events = read_events(self.project_dir / REVIEW_DIR)
+        self.seen = {
+            r["issue_id"]
+            for r in read_seen(
+                self.project_dir / REVIEW_DIR, self.notice or (lambda _m: None)
+            )
+            if r["reviewer"] == self.reviewer
+        }
         merged = merge_events(self.events)
         if merged.count == 0:
             self.open_flags = raw_open_flags(self.store)
+            # no answers: the raw run's flags stand, and the values are
+            # resolved (without R) only for the derived checks below
+            resolved = resolve_records(self.store, merged, self.settings)
         else:
             # answers from earlier sessions: the queue starts from the rerun
             say = self.notice or (lambda _m: None)
@@ -159,10 +199,42 @@ class ReviewService:
                         f"rspiro did not run ({resolved.check.not_run_reason}): "
                         "gli flags kept as run"
                     )
+        self._derive(resolved)
         # review time starts when the queue is ready, not while R recalculates
         self.started = now_iso()
 
     # --- the queue ------------------------------------------------------------------
+
+    def _derive(self, resolved: Resolved) -> None:
+        """The post-derive flags and the abnormal results of the resolved
+        records, as the export works them out; no R (the recalculated rows are
+        the export's)."""
+        run = derive_records(resolved, self.settings)
+        ids = [rec.record_id for rec in resolved.records]
+        flags: dict[str, list[Flag]] = {rid: [] for rid in ids}
+        for f in run.flags:
+            if f.severity in QUEUED_SEVERITIES:
+                flags.setdefault(f.record_id, []).append(f)
+        rows: dict[str, dict[str, Any]] = {rid: {} for rid in ids}
+        for row in run.rows:
+            rows.setdefault(row.record_id, {})[row.name] = row
+        values: dict[str, dict[ObservationKey, Any]] = {rid: {} for rid in ids}
+        for key, value in resolved.values.items():
+            values.setdefault(value.observation.record_id, {})[key] = value
+        abnormal = {rid: abnormal_results(rows[rid], values[rid]) for rid in ids}
+        with self._lock:
+            self.derived_flags.update(flags)
+            self.abnormal.update(abnormal)
+
+    def _flags(self) -> dict[str, list[Flag]]:
+        """Each record's open flags, the post-derive ones included (lock held)."""
+        return {
+            rec.record_id: [
+                *self.open_flags.get(rec.record_id, ()),
+                *self.derived_flags.get(rec.record_id, ()),
+            ]
+            for rec in self.store.records
+        }
 
     def queue(self) -> list[QueueItem]:
         with self._lock:
@@ -303,74 +375,155 @@ class ReviewService:
 
     def answer(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Validate, append the event, rerun the record; the new counts come back."""
-        record_id = str(payload.get("record_id", ""))
-        key_string = str(payload.get("key", ""))
-        text = str(payload.get("answer", ""))
-        shown_at = str(payload.get("shown_at", ""))
-        elapsed = payload.get("elapsed_ms")
+        out = self._answer_cells(
+            str(payload.get("record_id", "")),
+            [(str(payload.get("key", "")), str(payload.get("answer", "")))],
+            str(payload.get("shown_at", "")),
+            payload.get("elapsed_ms"),
+        )
+        return {"ok": True, "action": out[0], **self.counts()}
+
+    def answer_many(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Answers on several values of one record, saved together.
+
+        An issue names every value it involves; the reviewer answers them in
+        one go. Each is its own event, as if given one by one. All are checked
+        before any is written, so a refused answer saves nothing, and the
+        record's rules are rerun once.
+        """
+        given = payload.get("answers")
+        if not isinstance(given, list) or not given:
+            raise ReviewError("no answers given")
+        pairs = []
+        for a in given:
+            if not isinstance(a, dict):
+                raise ReviewError("each answer must be an object")
+            pairs.append((str(a.get("key", "")), str(a.get("answer", ""))))
+        if len({k for k, _ in pairs}) != len(pairs):
+            raise ReviewError("a value was answered twice")
+        actions = self._answer_cells(
+            str(payload.get("record_id", "")),
+            pairs,
+            str(payload.get("shown_at", "")),
+            payload.get("elapsed_ms"),
+        )
+        return {"ok": True, "actions": actions, "answers": self.answers}
+
+    def _answer_cells(
+        self,
+        record_id: str,
+        pairs: Sequence[tuple[str, str]],
+        shown_at: str,
+        elapsed: Any,
+    ) -> list[str]:
         elapsed_ms = int(elapsed) if isinstance(elapsed, (int, float)) else None
-        rec, key = self._lookup(record_id, key_string)
-        obs = rec.observations[key]
+        found = [(self._lookup(record_id, ks), ks, text) for ks, text in pairs]
+        key_strings = [ks for _, ks, _ in found]
         with self._lock:
-            if key_string in self._in_flight:
+            if any(ks in self._in_flight for ks in key_strings):
                 raise ReviewError("that cell is being saved; wait a moment")
-            self._in_flight.add(key_string)
+            self._in_flight.update(key_strings)
         try:
             merged = merge_events(self.events)
-            mine = merged.latest.get(key_string, {}).get(self.reviewer)
-            answer = parse_answer(text, key, has_own_answer=mine is not None)
-            open_rules = " ".join(
-                sorted(
-                    {
-                        f.rule_id
-                        for f in self.open_flags.get(record_id, ())
-                        if key in f.keys
-                    }
-                )
-            )
             review_dir = self.project_dir / REVIEW_DIR
-            event = Event(
-                new_event_id(),
-                next_sequence(review_dir, self.reviewer),
-                now_iso(),
-                self.reviewer,
-                record_id,
-                key_string,
-                answer.action,
-                answer.value,
-                before_raw=obs.raw_text,
-                before_value=shown_value(obs),
-                note=answer.note,
-                open_rules=open_rules,
-                shown_at=shown_at,
-                elapsed_ms=elapsed_ms,
-                source="app",
-                tool_version=__version__,
-                template_id=key.template_id,
-                template_version=str(obs.template_version),
-            )
-            if answer.action != "withdraw":
-                # the events file is append-only: an answer the model refuses must
-                # not reach it, or every later export fails on that row
-                try:
-                    apply_event(obs, event)
-                except ValueError as exc:
-                    raise ReviewError(
-                        "that answer cannot be applied to this cell; nothing saved"
-                    ) from exc
-            append_event(review_dir, event)
+            sequence = next_sequence(review_dir, self.reviewer)
             with self._lock:
-                self.events.append(event)
-                self.answers += 1
-            self._rerun(record_id, key)
+                open_now = self._flags().get(record_id, [])
+            events: list[Event] = []
+            for n, ((rec, key), key_string, text) in enumerate(found):
+                obs = rec.observations[key]
+                mine = merged.latest.get(key_string, {}).get(self.reviewer)
+                try:
+                    answer = parse_answer(text, key, has_own_answer=mine is not None)
+                except AnswerError as exc:
+                    if len(found) == 1:
+                        raise
+                    raise AnswerError(f"{cell_name(key)}: {exc}") from exc
+                open_rules = " ".join(
+                    sorted({f.rule_id for f in open_now if key in f.keys})
+                )
+                event = Event(
+                    new_event_id(),
+                    sequence + n,
+                    now_iso(),
+                    self.reviewer,
+                    record_id,
+                    key_string,
+                    answer.action,
+                    answer.value,
+                    before_raw=obs.raw_text,
+                    before_value=shown_value(obs),
+                    note=answer.note,
+                    open_rules=open_rules,
+                    shown_at=shown_at,
+                    # the time was spent on the issue, not on each of its values
+                    elapsed_ms=elapsed_ms if n == 0 else None,
+                    source="app",
+                    tool_version=__version__,
+                    template_id=key.template_id,
+                    template_version=str(obs.template_version),
+                )
+                if answer.action != "withdraw":
+                    # the events file is append-only: an answer the model refuses
+                    # must not reach it, or every later export fails on that row
+                    try:
+                        apply_event(obs, event)
+                    except ValueError as exc:
+                        raise ReviewError(
+                            "that answer cannot be applied to this cell; nothing saved"
+                        ) from exc
+                events.append(event)
+            # one write for the whole save: a failed write leaves no answer of
+            # it on file, so the reviewer can save again without doubling any
+            try:
+                append_events(review_dir, events)
+            except OSError as exc:
+                raise ReviewError(
+                    "the answers could not be written to the events file; "
+                    "nothing was saved"
+                ) from exc
+            with self._lock:
+                self.events.extend(events)
+                self.answers += len(events)
+            self._rerun(record_id, [key for (_rec, key), _ks, _text in found])
         finally:
             with self._lock:
-                self._in_flight.discard(key_string)
-        return {"ok": True, "action": answer.action, **self.counts()}
+                self._in_flight.difference_update(key_strings)
+        return [e.action for e in events]
 
-    def _rerun(self, record_id: str, key: ObservationKey) -> None:
+    def mark_seen(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Mark a record problem (a flag that names no value) as seen.
+
+        Nothing is answered and no event is written: the mark goes to the
+        reviewer's ``seen`` file and only takes the problem off the worklist.
+        """
+        record_id = str(payload.get("record_id", ""))
+        issue_id = str(payload.get("issue", ""))
+        issue = self._issue(record_id, issue_id)
+        if not issue.needs_seen:
+            raise ReviewError("this issue has values to answer; answer them instead")
+        with self._lock:
+            if issue_id in self.seen:
+                return {"ok": True}
+            try:
+                append_seen(
+                    self.project_dir / REVIEW_DIR,
+                    self.reviewer,
+                    record_id,
+                    issue_id,
+                    issue.flag_key,
+                    issue.rule_id,
+                    now_iso(),
+                    self.session_id,
+                )
+            except OSError as exc:
+                raise ReviewError("the mark could not be written") from exc
+            self.seen.add(issue_id)
+        return {"ok": True}
+
+    def _rerun(self, record_id: str, keys: Iterable[ObservationKey]) -> None:
         """The record's rules over its resolved values; layers not rerun are kept."""
-        bridge = self.bridge if is_gli_input(key) else None
+        bridge = self.bridge if any(is_gli_input(k) for k in keys) else None
         with self._lock:
             merged = merge_events(self.events)
             previous = list(self.open_flags.get(record_id, ()))
@@ -386,6 +539,148 @@ class ReviewService:
         kept = [f for f in previous if f.layer in kept_layers]
         with self._lock:
             self.open_flags[record_id] = fresh + kept
+        self._derive(resolved)
+
+    # --- the worklist ---------------------------------------------------------------
+
+    def issue_list(self) -> list[Issue]:
+        with self._lock:
+            return build_issues(
+                self.store,
+                self._flags(),
+                merge_events(self.events),
+                self.reviewer,
+                self.core_fields,
+                seen=self.seen,
+                abnormal=self.abnormal,
+                core_only=self.core_only,
+            )
+
+    def issues(
+        self, *, browse: tuple[Parameter, ColumnRole] | None = None
+    ) -> dict[str, Any]:
+        """The worklist as JSON: every issue without its values (they come with
+        :meth:`issue` when one is opened), the groups with what is left in
+        each, and what is left on each record. ``browse`` lists one value for
+        every record that holds it instead."""
+        listed = self.issue_list()
+        left: Counter[str] = Counter(i.record_id for i in listed if not i.done)
+        out: dict[str, Any] = {
+            "groups": group_counts(listed),
+            "records": [
+                {"record_id": rec.record_id, "open": left.get(rec.record_id, 0)}
+                for rec in sorted(
+                    self.store.records, key=lambda r: record_sort_key(r.record_id)
+                )
+            ],
+            "answers": self.answers,
+            "reviewer": self.reviewer,
+            "core_only": self.core_only,
+        }
+        if browse is None:
+            out["issues"] = [i.to_json() for i in listed]
+        else:
+            out["issues"] = [
+                self._cell_issue(it.record_id, it.key, it.answered).to_json()
+                for it in self.browse(*browse)
+            ]
+        return out
+
+    def _cell_issue(self, record_id: str, key: ObservationKey, answered: bool) -> Issue:
+        """One value on its own, as an issue: browsed, or opened to check it."""
+        return Issue(
+            id=f"browse|{record_id}|{key.to_string()}",
+            kind="browse",
+            group=0,
+            record_id=record_id,
+            title=cell_name(key),
+            why="Looked up to check. Any open check on it is listed under its name.",
+            keys=(key,),
+            page=key.page,
+            done=answered,
+        )
+
+    def _issue(self, record_id: str, issue_id: str) -> Issue:
+        if issue_id.startswith("browse|"):
+            _kind, _, rest = issue_id.partition("|")
+            rid, _, key_string = rest.partition("|")
+            if rid != record_id:
+                raise ReviewError("unknown issue")
+            _rec, key = self._lookup(record_id, key_string)
+            with self._lock:
+                merged = merge_events(self.events)
+            answered = self.reviewer in merged.latest.get(key_string, {})
+            return self._cell_issue(record_id, key, answered)
+        for issue in self.issue_list():
+            if issue.id == issue_id and issue.record_id == record_id:
+                return issue
+        raise ReviewError("unknown issue")
+
+    def issue(self, record_id: str, issue_id: str) -> dict[str, Any]:
+        """One issue with every value it involves, numbered as on its picture."""
+        issue = self._issue(record_id, issue_id)
+        rec = self.store.by_id()[record_id]
+        # the queue's item for each value, built for this record alone
+        one = dataclasses.replace(
+            self.store,
+            records=[rec],
+            flags=[f for f in self.store.flags if f.record_id == record_id],
+        )
+        with self._lock:
+            q = build_queue(
+                one,
+                {record_id: self._flags().get(record_id, [])},
+                merge_events(self.events),
+                self.reviewer,
+                self.core_fields,
+                also=issue.keys,
+            )
+        by_key = {it.key: it for it in q}
+        cells = []
+        for n, key in enumerate(issue.keys, start=1):
+            cell = by_key[key].to_json()
+            cell["n"] = n
+            cell["name"] = cell_name(key)
+            cells.append(cell)
+        return {**issue.to_json(), "cells": cells}
+
+    def cells(self, record_id: str) -> list[dict[str, Any]]:
+        """Every value of a record, in page order: the look-up list."""
+        rec = self.store.by_id().get(record_id)
+        if rec is None:
+            raise ReviewError("unknown record")
+        with self._lock:
+            merged = merge_events(self.events)
+            flags = self._flags().get(record_id, [])
+        flagged: dict[ObservationKey, str] = {}
+        for f in flags:
+            if f.severity not in QUEUED_SEVERITIES:
+                continue
+            for k in f.keys:
+                if flagged.get(k) != "error":
+                    flagged[k] = f.severity.value
+        out = []
+        for key, obs in rec.observations.items():
+            mine = merged.latest.get(key.to_string(), {}).get(self.reviewer)
+            out.append(
+                {
+                    "id": f"browse|{record_id}|{key.to_string()}",
+                    "key": key.to_string(),
+                    "name": cell_name(key),
+                    "page": key.page,
+                    "value": shown_value(obs),
+                    "value_state": obs.value_state.value,
+                    "flagged": flagged.get(key, ""),
+                    "answered": mine is not None,
+                    "_at": (0.0, 0.0)
+                    if obs.bbox is None
+                    else (obs.bbox[1], obs.bbox[0]),
+                }
+            )
+        out.sort(key=lambda c: (c["page"], c["_at"], c["name"]))
+        for c in out:
+            del c["_at"]
+        return out
 
     # --- images ---------------------------------------------------------------------
 
@@ -461,6 +756,68 @@ class ReviewService:
         if w > PAGE_VIEW_WIDTH:
             page = page.resize((PAGE_VIEW_WIDTH, int(h * PAGE_VIEW_WIDTH / w)))
         return _png(page)
+
+    def issue_png(self, record_id: str, issue_id: str, page_no: int) -> bytes:
+        """The part of a page that holds an issue's values, each boxed and
+        numbered as in the issue's list, from the page's left edge so the
+        labels of their rows show. A page none of them has a box on is given
+        whole, with nothing drawn."""
+        issue = self._issue(record_id, issue_id)
+        rec = self.store.by_id()[record_id]
+        if page_no not in {k.page for k in issue.keys} and page_no != issue.page:
+            raise ReviewError(f"no page {page_no} in this issue")
+        img, page = self._page_image(rec.record.file_hash, page_no)
+        boxes: list[tuple[int, tuple[int, int, int, int]]] = []
+        drawn: Counter[tuple[int, int, int, int]] = Counter()
+        for n, key in enumerate(issue.keys, start=1):
+            # a value the reader did not find may be anywhere on the page: it
+            # gets no box, and alone it gets the whole page
+            if (
+                key.page != page_no
+                or rec.observations[key].value_state is ValueState.NOT_ON_PAGE
+            ):
+                continue
+            shown = box_source(rec, key)
+            if shown is None:
+                continue
+            box = crop_box(shown, page, img.size, margin_x=0, margin_y=0)
+            boxes.append((n, box))
+        w, h = img.size
+        if not boxes:
+            out = img.copy()
+            if w > PAGE_VIEW_WIDTH:
+                out = out.resize((PAGE_VIEW_WIDTH, int(h * PAGE_VIEW_WIDTH / w)))
+            return _png(out)
+        tall = min(b[3] - b[1] for _, b in boxes)
+        m = int(max(8, min(tall * ISSUE_MARGIN, h * SNIPPET_MARGIN_MOST)))
+        left = 0
+        top = max(0, min(b[1] for _, b in boxes) - m)
+        right = min(w, max(b[2] for _, b in boxes) + m)
+        bottom = min(h, max(b[3] for _, b in boxes) + m)
+        crop = img.crop((left, top, right, bottom))
+        draw = ImageDraw.Draw(crop)
+        font = _badge_font()
+        for n, (x0, y0, x1, y1) in boxes:
+            x0, x1, y0, y1 = x0 - left, x1 - left, y0 - top, y1 - top
+            if (x0, y0, x1, y1) not in drawn:
+                draw.rectangle(
+                    (x0 - 2, y0 - 2, x1 + 2, y1 + 2), outline=BOX_COLOUR, width=3
+                )
+            # values that share one box (read out of the same comments block)
+            # get their numbers side by side
+            shared = drawn[(x0, y0, x1, y1)]
+            drawn[(x0, y0, x1, y1)] += 1
+            bx = max(0, x0 - ISSUE_BADGE - 4) + shared * (ISSUE_BADGE + 2)
+            by = max(0, y0 - 2)
+            draw.ellipse((bx, by, bx + ISSUE_BADGE, by + ISSUE_BADGE), fill=BOX_COLOUR)
+            draw.text(
+                (bx + ISSUE_BADGE / 2, by + ISSUE_BADGE / 2),
+                str(n),
+                fill=(255, 255, 255),
+                font=font,
+                anchor="mm",
+            )
+        return _png(crop)
 
     # --- the page view (read-only) ---------------------------------------------------
 
@@ -562,6 +919,13 @@ def _browse_of(text: str) -> tuple[Parameter, ColumnRole] | None:
         raise ReviewError("no such value to browse") from None
 
 
+def _badge_font() -> Any:
+    try:
+        return ImageFont.load_default(size=int(ISSUE_BADGE * 0.7))
+    except TypeError:  # Pillow before 10.1 has only the small bitmap font
+        return ImageFont.load_default()
+
+
 def _png(img: Image.Image) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -640,6 +1004,32 @@ def _handler_for(service: ReviewService, stop: Callable[[], None]) -> type:
                             )
                         },
                     )
+                elif route == "/issues":
+                    self._json(
+                        HTTPStatus.OK,
+                        service.issues(browse=_browse_of(q.get("browse", ""))),
+                    )
+                elif route == "/issue":
+                    one = service.issue(q.get("record", ""), q.get("id", ""))
+                    self._json(HTTPStatus.OK, {"issue": one})
+                elif route == "/cells":
+                    listed = service.cells(q.get("record", ""))
+                    self._json(HTTPStatus.OK, {"cells": listed})
+                elif route == "/issueimage":
+                    try:
+                        page_no = int(q.get("page", ""))
+                    except ValueError:
+                        raise ReviewError("the page must be a number") from None
+                    png = service.issue_png(
+                        q.get("record", ""), q.get("id", ""), page_no
+                    )
+                    self._send(HTTPStatus.OK, png, "image/png")
+                elif route == "/classic":
+                    self._send(
+                        HTTPStatus.OK,
+                        page_html("classic.html").encode("utf-8"),
+                        "text/html; charset=utf-8",
+                    )
                 elif route == "/values":
                     self._json(HTTPStatus.OK, {"values": service.values()})
                 elif route == "/item":
@@ -690,6 +1080,10 @@ def _handler_for(service: ReviewService, stop: Callable[[], None]) -> type:
                     raise ReviewError("the body must be a JSON object")
                 if route == "/answer":
                     self._json(HTTPStatus.OK, service.answer(payload))
+                elif route == "/answers":
+                    self._json(HTTPStatus.OK, service.answer_many(payload))
+                elif route == "/seen":
+                    self._json(HTTPStatus.OK, service.mark_seen(payload))
                 elif route == "/quit":
                     self._json(HTTPStatus.OK, {"ok": True})
                     threading.Thread(target=stop, daemon=True).start()
@@ -761,9 +1155,11 @@ def serve_review(
     )
     server = ReviewServer(service, port)
     c = service.counts()
+    groups = group_counts(service.issue_list())
     say(
-        f"queue: {c['items']} items ({c['open']} open for this reviewer, "
-        f"{c['core']} core) over {c['records']} records"
+        f"worklist: {sum(g['issues'] for g in groups)} issues "
+        f"({sum(g['open'] for g in groups)} open for this reviewer) "
+        f"over {c['records']} records"
     )
     say(f"review app: {server.url} (Finish in the page, or Ctrl+C, ends the session)")
     result = server.serve(open_browser=open_browser)

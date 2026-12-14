@@ -5,334 +5,564 @@
 <title>spirotrace review</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  :root { --ink: #1d2328; --muted: #6a737b; --line: #d9dde2; --bg: #f6f7f8; --err: #b3261e; --chk: #9a6700; --ok: #1b7f3b; --box: #fff; }
+  :root { --ink: #1d2328; --muted: #6a737b; --line: #d9dde2; --bg: #f6f7f8; --err: #b3261e; --chk: #9a6700; --ok: #1b7f3b; --box: #fff; --blue: #2c4f8f; --sel: #e6eefb; }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
-  header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; padding: 8px 16px; background: var(--box); border-bottom: 1px solid var(--line); }
-  header .counts { color: var(--muted); }
-  header label { color: var(--muted); }
-  header select, header button { font: inherit; }
-  main { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(360px, 520px); gap: 16px; padding: 16px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-  .panel { background: var(--box); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
-  #image { display: flex; flex-direction: column; gap: 8px; }
-  #image img { max-width: 100%; height: auto; border: 1px solid var(--line); background: #fff; image-rendering: auto; }
-  #image.page img { max-height: 80vh; width: auto; max-width: 100%; }
-  #snippet { cursor: zoom-in; }
-  #image.page #snippet { cursor: zoom-out; }
-  h2 { margin: 0 0 6px; font-size: 15px; }
-  .where { color: var(--muted); margin-bottom: 8px; }
-  .big { font-size: 26px; font-weight: 600; letter-spacing: 0.5px; }
-  .big small { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 8px; }
-  .flag { padding: 6px 8px; margin: 4px 0; border-left: 3px solid var(--chk); background: #fdf8ea; border-radius: 3px; }
-  .flag.error { border-left-color: var(--err); background: #fbeeed; }
-  .flag code { font-size: 12px; color: var(--muted); }
-  table.row { border-collapse: collapse; margin: 6px 0; width: 100%; }
-  table.row td, table.row th { border-bottom: 1px solid var(--line); padding: 3px 6px; text-align: left; font-weight: normal; }
-  table.row th { color: var(--muted); font-size: 12px; }
-  table.row td.this { font-weight: 600; }
-  table.row td.open { cursor: pointer; color: #2c4f8f; text-decoration: underline dotted; }
-  table.row td.open:hover { background: #eef4ff; }
-  .note { color: var(--muted); font-size: 13px; }
-  .others { margin: 6px 0; padding: 6px 8px; background: #eef4ff; border-radius: 3px; }
-  .mine { margin: 6px 0; padding: 6px 8px; background: #e9f7ee; border-radius: 3px; }
-  #answer { width: 100%; font: 20px/1.3 ui-monospace, Consolas, monospace; padding: 8px 10px; border: 2px solid var(--line); border-radius: 4px; margin-top: 10px; }
-  #answer:focus { outline: none; border-color: #3b6fc4; }
-  #message { min-height: 1.4em; margin-top: 6px; }
-  #message.err { color: var(--err); }
-  #message.ok { color: var(--ok); }
-  .keys { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 8px 16px; background: var(--box); border-bottom: 1px solid var(--line); }
+  header select, header button, button { font: inherit; }
+  .muted { color: var(--muted); }
+  header .right { margin-left: auto; display: flex; gap: 14px; align-items: center; }
+  #record { min-width: 150px; } #value { min-width: 190px; max-width: 260px; }
+  #tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; padding: 12px 16px 0; }
+  .tile { text-align: left; background: var(--box); border: 2px solid var(--line); border-radius: 6px; padding: 8px 12px; cursor: pointer; }
+  .tile.on { border-color: var(--blue); background: var(--sel); }
+  .tile .name { font-size: 12px; color: var(--muted); }
+  .tile .left { font-size: 22px; font-weight: 600; }
+  .tile .of { font-size: 12px; color: var(--muted); margin-left: 6px; }
+  .g1 .left, .tag.g1 { color: var(--err); } .g2 .left, .tag.g2 { color: var(--chk); } .g3 .left, .tag.g3 { color: var(--blue); }
+  .g4 .left, .tag.g4 { color: #4a5158; } .g5 .left, .tag.g5 { color: #6b3fa0; }
+  .tile.clear .left { color: var(--ok); }
+  main { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: 12px; padding: 12px 16px 16px; align-items: start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } #tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .panel { background: var(--box); border: 1px solid var(--line); border-radius: 6px; }
+  #listHead { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  #listHead label { margin-left: auto; white-space: nowrap; }
+  #list { max-height: calc(100vh - 230px); overflow-y: auto; }
+  .row { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); cursor: pointer; font-size: 13px; }
+  .row:hover { background: #f2f5fa; } .row.on { background: var(--sel); }
+  .row .rec { width: 44px; font-weight: 600; flex: none; }
+  .row .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .tick { color: var(--ok); flex: none; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #9aa1a8; }
+  .dot.g1 { background: var(--err); } .dot.g2 { background: var(--chk); } .dot.g3 { background: var(--blue); } .dot.g5 { background: #6b3fa0; } .dot.done { background: var(--ok); }
+  .sub { padding: 6px 10px; font-size: 12px; color: var(--muted); background: var(--bg); border-bottom: 1px solid var(--line); cursor: pointer; }
+  #detail { padding: 12px 14px; }
+  h2 { margin: 0; font-size: 16px; display: inline; }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: #eceef0; margin-left: 6px; vertical-align: middle; }
+  .tag.core { background: #dfe9fb; color: var(--blue); } .tag.done { background: #e2f3e7; color: var(--ok); }
+  .where { color: var(--muted); margin: 4px 0 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .where .nav { margin-left: auto; display: flex; gap: 6px; }
+  #why { padding: 8px 10px; border-left: 3px solid var(--chk); background: #fdf8ea; border-radius: 0 3px 3px 0; margin-bottom: 10px; }
+  #why.g1 { border-left-color: var(--err); background: #fbeeed; } #why.g3 { border-left-color: var(--blue); background: #eef4ff; }
+  #why.g4, #why.g0 { border-left-color: #9aa1a8; background: #f1f2f4; } #why.g5 { border-left-color: #6b3fa0; background: #f4eefb; }
+  #why code { font-size: 12px; color: var(--muted); margin-left: 6px; }
+  #scanBox { max-height: 46vh; overflow: auto; border: 1px solid var(--line); background: #fff; }
+  #scanBox img { display: block; max-width: 100%; height: auto; cursor: zoom-in; }
+  #scanBox.zoom img { max-width: none; cursor: zoom-out; }
+  #scanBar { display: flex; gap: 8px; align-items: center; margin: 6px 0 10px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  #scanBar button, #scanBar a { font-size: 12px; }
+  #scanBar button.on { border: 2px solid var(--blue); background: var(--sel); border-radius: 3px; }
+  table.cells { border-collapse: collapse; width: 100%; margin-bottom: 10px; }
+  table.cells td { border-bottom: 1px solid var(--line); padding: 6px; vertical-align: top; }
+  .num { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; align-items: center; justify-content: center; font-size: 12px; background: var(--err); color: #fff; border: 0; cursor: pointer; }
+  .read { font: 600 16px/1.3 ui-monospace, Consolas, monospace; }
+  .small { font-size: 12px; color: var(--muted); }
+  .mine { color: var(--ok); font-size: 12px; } .others { color: var(--blue); font-size: 12px; }
+  input.ans { width: 100%; min-width: 150px; font: 16px/1.3 ui-monospace, Consolas, monospace; padding: 5px 8px; border: 2px solid var(--line); border-radius: 4px; }
+  input.ans:focus { outline: none; border-color: #3b6fc4; }
+  table.rowctx { border-collapse: collapse; margin: 0 0 10px; }
+  table.rowctx td, table.rowctx th { border-bottom: 1px solid var(--line); padding: 3px 8px; text-align: left; font-weight: normal; font-size: 13px; }
+  table.rowctx th { color: var(--muted); font-size: 12px; }
+  table.rowctx td.open { cursor: pointer; color: var(--blue); text-decoration: underline dotted; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .actions button { padding: 5px 12px; } #save { font-weight: 600; }
+  #message { min-height: 1.4em; margin-top: 6px; } #message.err { color: var(--err); } #message.ok { color: var(--ok); }
+  .keys { color: var(--muted); font-size: 12px; margin-top: 6px; }
   .keys kbd { font: 12px ui-monospace, Consolas, monospace; background: #eee; border: 1px solid #ccc; border-radius: 3px; padding: 0 4px; }
-  .nav button { font: inherit; padding: 4px 10px; }
-  .tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #e8eaed; color: var(--muted); margin-left: 6px; vertical-align: middle; }
-  .tag.core { background: #dfe9fb; color: #2c4f8f; }
-  .tag.error { background: #fbd9d6; color: var(--err); }
-  .tag.check { background: #fbefc8; color: var(--chk); }
   #empty { padding: 40px; text-align: center; color: var(--muted); }
-  .suggest { font: inherit; padding: 2px 8px; margin-left: 8px; }
+  a { color: var(--blue); }
 </style>
 </head>
 <body>
 <header>
   <strong>spirotrace review</strong>
-  <span class="counts" id="counts"></span>
-  <span class="nav">
-    <button id="prev" title="Alt+Left">&larr; previous</button>
-    <span id="pos"></span>
-    <button id="next" title="Alt+Right">next &rarr;</button>
+  <span class="muted">look up</span>
+  <button id="prevRecord" title="previous record">&lsaquo;</button>
+  <select id="record" title="open a record: the list shows everything left on it"><option value="">choose a record</option></select>
+  <button id="nextRecord" title="next record">&rsaquo;</button>
+  <select id="value" title="read one value through for every record; with a record chosen, open one of its values"></select>
+  <span class="right">
+    <span class="muted" id="counts"></span>
+    <a id="pageView" href="/view" title="every value read from a page, boxed on the page">page view</a>
+    <a href="/classic" title="the flag queue as it was before the worklist">classic queue</a>
+    <button id="finish" title="writes the session row and stops the server">Finish session</button>
   </span>
-  <label><input type="checkbox" id="showAnswered"> show answered</label>
-  <label title="values an error rule still names after your answer: your answer is in the dataset, the error stays on record"><input type="checkbox" id="stillError"> still an error</label>
-  <label>rule <select id="ruleFilter"><option value="">all</option></select></label>
-  <label title="read through one value for every record, flagged or not, answered or not; an answer is saved like any other">browse <select id="browse"><option value="">flagged values (the queue)</option></select></label>
-  <a id="pageView" href="/view" title="every value read from this item's page, boxed on the page; hover to see what was recorded">all values on this page</a>
-  <button id="finish" title="writes the session row and stops the server">Finish session</button>
 </header>
+<div id="tiles"></div>
 <main>
-  <section class="panel" id="image">
-    <img id="snippet" alt="the flagged cell on the scan" title="click or Alt+P for the whole page">
-    <div class="note" id="imageNote"></div>
-  </section>
+  <aside class="panel">
+    <div id="listHead"><span id="listTitle"></span><label title="hide what you have already dealt with"><input type="checkbox" id="hideDone"> hide done</label></div>
+    <div id="listHint" class="sub" style="cursor:default"></div>
+    <div id="list"></div>
+  </aside>
   <section class="panel" id="detail">
-    <div id="empty" hidden>Nothing left in the queue for this reviewer.</div>
-    <div id="item">
-      <h2 id="title"></h2>
-      <div class="where" id="where"></div>
-      <div class="big" id="value"></div>
-      <div class="note" id="reading"></div>
-      <div id="flags"></div>
-      <div id="suggestion"></div>
-      <table class="row" id="row"></table>
-      <div id="recordNotes"></div>
-      <div id="others"></div>
-      <div id="mine"></div>
-      <input id="answer" autocomplete="off" spellcheck="false" placeholder="= as read · na · empty · - · struck [value] · x note · withdraw · or the value as printed">
+    <div id="empty" hidden></div>
+    <div id="item" hidden>
+      <div><h2 id="title"></h2><span id="tags"></span></div>
+      <div class="where"><span id="where"></span>
+        <span class="nav"><button id="prev" title="Alt+Left">&larr; previous</button><button id="next" title="Alt+Right">skip for now &rarr;</button></span></div>
+      <div id="why"></div>
+      <div id="scanBox"><img id="scan" alt="the values of this issue on the scan" title="click to zoom"></div>
+      <div id="scanBar"><span id="scanNote"></span><span id="pages"></span><a href="#" id="wholePage" title="Alt+P">whole page</a><a href="#" id="showAll" hidden>back to the values of this issue</a></div>
+      <table class="cells" id="cells"></table>
+      <div id="rowctx"></div>
+      <div class="actions">
+        <button id="allRead" title="Alt+A: fill = (right as read) for every value not yet answered">All as read</button>
+        <button id="save" title="Enter">Save and next</button>
+        <button id="seen" hidden title="nothing to type for this problem: mark that you have looked at it">Mark as seen</button>
+        <a href="#" id="back" hidden>back to the list</a>
+      </div>
       <div id="message"></div>
-      <div class="keys"><kbd>Enter</kbd> save &nbsp; <kbd>Alt+&larr;</kbd>/<kbd>Alt+&rarr;</kbd> move &nbsp; <kbd>Alt+P</kbd> whole page &nbsp; <kbd>Alt+S</kbd> use suggestion</div>
+      <div class="keys"><kbd>Enter</kbd> save &nbsp; <kbd>Alt+A</kbd> all as read &nbsp; <kbd>Alt+P</kbd> whole page &nbsp; <kbd>Alt+&rarr;</kbd> skip &nbsp; <kbd>Alt+&larr;</kbd> previous &nbsp; answers: <kbd>=</kbd> right as read &middot; the value as printed &middot; <kbd>na</kbd> &middot; <kbd>empty</kbd> &middot; <kbd>-</kbd> &middot; <kbd>struck [value]</kbd> &middot; <kbd>x note</kbd> &middot; <kbd>withdraw</kbd></div>
     </div>
   </section>
 </main>
 <script>
 (function () {
   "use strict";
-  var items = [], index = 0, shownAt = null, shownMs = 0, inFlight = false;
-  // a cell opened from the current item's row; leaving it returns to the list
-  var detour = null;
   var $ = function (id) { return document.getElementById(id); };
-  // where the reviewer was, kept for this tab so a look at the page view and
-  // back does not lose the place in the list
-  var PLACE = "spirotrace.review.place", wantRule = null;
-  function savePlace() {
-    var list = visible(), at = list[index];
-    try {
-      sessionStorage.setItem(PLACE, JSON.stringify({ answered: $("showAnswered").checked, still: $("stillError").checked,
-        rule: $("ruleFilter").value, browse: browsing(), key: at ? at.key : null }));
-    } catch (e) { /* private browsing: the place is simply not kept */ }
-  }
-  function readPlace() {
-    try { return JSON.parse(sessionStorage.getItem(PLACE) || "null"); } catch (e) { return null; }
-  }
+  // what the list holds: a working group, a record, or one value for every record
+  var sel = { kind: "group", id: 1 };
+  var all = [], groups = [], records = [], listed = [], recordCells = [], showCells = false;
+  var index = 0, current = null, detour = null, closeUp = null, scanPage = null, whole = false;
+  var shownAt = null, shownMs = 0, inFlight = false, shownId = null;
+  var PLACE = "spirotrace.review.worklist";
 
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function enc(s) { return encodeURIComponent(s); }
   function fetchJSON(url, opts) {
     return fetch(url, opts).then(function (r) {
       return r.json().then(function (j) { if (!r.ok) { throw new Error(j.error || r.statusText); } return j; });
     });
   }
-
-  // one value for every record, chosen in the browse list; empty means the queue
-  function browsing() { return $("browse").value; }
-
-  function visible() {
-    var rule = $("ruleFilter").value;
-    if (!rule || browsing()) { return items; }
-    return items.filter(function (it) { return it.flags.some(function (f) { return f.rule_id === rule; }); });
+  function post(url, body) {
+    return fetchJSON(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   }
-
-  function loadItems(keepKey) {
-    var answered = $("showAnswered").checked ? "1" : "0";
-    var url = $("stillError").checked ? "/items?still=1" : "/items?answered=" + answered;
-    if (browsing()) { url = "/items?browse=" + encodeURIComponent(browsing()); }
-    // the queue's own filters do not apply to a browsed value
-    ["showAnswered", "stillError", "ruleFilter"].forEach(function (id) { $(id).disabled = !!browsing(); });
-    return fetchJSON(url).then(function (j) {
-      items = j.items;
-      fillRuleFilter();
-      var list = visible();
-      if (keepKey) {
-        var at = list.findIndex(function (it) { return it.key === keepKey; });
-        index = at >= 0 ? at : Math.min(index, Math.max(0, list.length - 1));
-      } else {
-        index = Math.min(index, Math.max(0, list.length - 1));
-      }
-      return fetchJSON("/status");
-    }).then(function (s) {
-      $("counts").textContent = "reviewer " + s.reviewer + " · " + s.open + " open of " + s.items +
-        " items (" + s.core + " core) · " + s.still_error + " still an error · " + s.records + " records · " + s.answers + " answers this session" +
-        (s.core_only ? " · core fields only" : "");
-      show();
-    }).catch(function (e) { message(e.message, "err"); });
-  }
-
-  function fillRuleFilter() {
-    var sel = $("ruleFilter"), current = wantRule || sel.value, rules = {};
-    wantRule = null;
-    items.forEach(function (it) { it.flags.forEach(function (f) { rules[f.rule_id] = (rules[f.rule_id] || 0) + 1; }); });
-    sel.innerHTML = "";
-    var all = document.createElement("option"); all.value = ""; all.textContent = "all (" + items.length + ")"; sel.appendChild(all);
-    Object.keys(rules).sort().forEach(function (r) {
-      var o = document.createElement("option"); o.value = r; o.textContent = r + " (" + rules[r] + ")"; sel.appendChild(o);
-    });
-    sel.value = rules[current] ? current : "";
-  }
-
-  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
-
-  function describe(ev) {
-    var t = ev.action; if (ev.value) { t += " " + ev.value; } if (ev.note) { t += " (" + ev.note + ")"; } return t;
-  }
-
-  function show() {
-    var list = visible();
-    var empty = list.length === 0 && !detour;
-    $("empty").hidden = !empty;
-    $("empty").textContent = browsing() ? "No record holds this value." :
-      $("stillError").checked ? "No value is still an error." : "Nothing left in the queue for this reviewer.";
-    $("item").hidden = empty;
-    $("pos").textContent = (list.length === 0 ? "0 / 0" : (index + 1) + " / " + list.length) +
-      (browsing() ? " · " + list.filter(function (x) { return x.answered; }).length + " answered" : "");
-    $("snippet").hidden = empty;
-    if (empty) { $("snippet").removeAttribute("src"); $("imageNote").textContent = ""; $("pageView").href = "/view"; return; }
-    var it = detour || list[index];
-    $("pageView").href = "/view?record=" + encodeURIComponent(it.record_id) + "&page=" + it.page;
-    savePlace();
-    var roleText = it.role + (it.position > 1 ? " (position " + it.position + ")" : "");
-    $("title").innerHTML = esc(it.parameter) + " · " + esc(roleText) +
-      '<span class="tag ' + it.severity + '">' + it.severity + "</span>" + (it.core ? '<span class="tag core">core</span>' : "") +
-      (it.answered && it.open_severity === "error" ? '<span class="tag error">still an error</span>' : "");
-    $("where").textContent = "record " + it.record_id + " · " + it.layout + " · page " + it.page +
-      (detour ? " · opened from the row (previous or next returns to the list)" : "");
-    var shown = it.value_state === "value" ? it.value : it.value_state;
-    $("value").innerHTML = esc(shown) + (it.unit ? " <small>" + esc(it.unit) + "</small>" : "") +
-      (it.raw_text !== it.value ? ' <small>raw "' + esc(it.raw_text) + '"</small>' : "") +
-      (it.struck ? '<span class="tag">struck</span>' : "") + (it.marked ? '<span class="tag">marked</span>' : "");
-    $("reading").textContent = "read by " + it.read_method + (it.second_reading ? " · second reading " + it.second_reading : "");
-    $("flags").innerHTML = it.flags.map(function (f) {
-      return '<div class="flag ' + f.severity + '">' + esc(f.message) + " <code>" + esc(f.rule_id) + "</code></div>";
-    }).join("");
-    $("suggestion").innerHTML = it.suggestion ?
-      '<span class="note">suggested: </span><strong>' + esc(it.suggestion) + '</strong><button class="suggest" id="useSuggestion" title="Alt+S">use</button>' : "";
-    if (it.suggestion) { $("useSuggestion").onclick = function () { $("answer").value = it.suggestion; $("answer").focus(); }; }
-    var row = it.row.slice();
-    row.unshift({ role: it.role, position: String(it.position), raw: it.raw_text, value: it.value, this_: true });
-    // a trial row is the Best column and the trial columns: keep the printed order
-    var sameRole = row.filter(function (c) { return c.role === it.role; });
-    var several = sameRole.length > 1;
-    if (several) {
-      sameRole.sort(function (a, b) { return Number(a.position) - Number(b.position); });
-      row = sameRole.concat(row.filter(function (c) { return c.role !== it.role; }));
-    }
-    var heading = function (c) {
-      if (!several || c.role !== it.role) { return c.role; }
-      return c.position === "1" ? c.role + " 1 (best)" : c.role + " " + c.position;
-    };
-    $("row").innerHTML = "<tr>" + row.map(function (c) { return "<th>" + esc(heading(c)) + "</th>"; }).join("") + "</tr>" +
-      "<tr>" + row.map(function (c) {
-        return c.this_ ? '<td class="this">' + esc(c.raw) + "</td>" :
-          '<td class="open" data-key="' + esc(c.key) + '" title="open this value to check or correct it">' + esc(c.raw) +
-          (c.answer ? " &rarr; " + esc(c.answer) : "") + "</td>";
-      }).join("") + "</tr>";
-    Array.prototype.forEach.call($("row").querySelectorAll("td.open"), function (td) {
-      td.onclick = function () { openCell(it.record_id, td.getAttribute("data-key")); };
-    });
-    $("recordNotes").innerHTML = it.record_notes.length ? '<div class="note">record: ' + it.record_notes.map(esc).join("; ") + "</div>" : "";
-    $("others").innerHTML = it.others.length ? '<div class="others">other reviewers: ' +
-      it.others.map(function (e) { return esc(e.reviewer) + " · " + esc(describe(e)); }).join("; ") + "</div>" : "";
-    $("mine").innerHTML = it.mine ? '<div class="mine">your answer: ' + esc(describe(it.mine)) + "</div>" : "";
-    var img = $("snippet");
-    // a value the reader did not find, or one with no box, has nothing to cut out:
-    // the whole page is shown (click or Alt+P fits it to the window)
-    var notFound = it.value_state === "not_on_page";
-    var whole = notFound || !it.has_image;
-    img.src = (whole || $("image").classList.contains("page") ? "/page" : "/snippet") +
-      "?record=" + encodeURIComponent(it.record_id) + "&key=" + encodeURIComponent(it.key) + "&t=" + Date.now();
-    $("imageNote").textContent = notFound ? "the reader did not find this value: the whole page is shown, type what the page says" :
-      whole ? "no box on the page for this cell: the whole page is shown" :
-      it.borrowed_box ? "this value has no box of its own: the comments block of its page is shown" : "";
-    $("answer").value = ""; $("answer").focus();
-    message("", "");
-    shownAt = new Date(); shownMs = Date.now();
-  }
-
-  function openCell(record, key) {
-    fetchJSON("/item?record=" + encodeURIComponent(record) + "&key=" + encodeURIComponent(key))
-      .then(function (j) { detour = j.item; show(); })
-      .catch(function (e) { message(e.message, "err"); });
-  }
-
-  function message(text, cls) { var m = $("message"); m.textContent = text; m.className = cls; }
-
+  function message(text, cls) { var m = $("message"); m.textContent = text; m.className = cls || ""; }
   function isoLocal(d) {
     var off = -d.getTimezoneOffset(), sign = off >= 0 ? "+" : "-", pad = function (n) { return String(Math.abs(n)).padStart(2, "0"); };
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()) +
       sign + pad(Math.floor(Math.abs(off) / 60)) + ":" + pad(Math.abs(off) % 60);
   }
+  function describe(ev) { var t = ev.action; if (ev.value) { t += " " + ev.value; } if (ev.note) { t += " (" + ev.note + ")"; } return t; }
+  function groupName(id) { var g = groups.filter(function (x) { return x.id === id; })[0]; return g ? g.id + " · " + g.name : ""; }
 
-  function submit() {
-    var list = visible(); if ((!list.length && !detour) || inFlight) { return; }
-    var it = detour || list[index], text = $("answer").value;
-    if (!text.trim()) { message("type an answer", "err"); return; }
-    inFlight = true;
-    fetchJSON("/answer", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ record_id: it.record_id, key: it.key, answer: text, shown_at: isoLocal(shownAt), elapsed_ms: Date.now() - shownMs }) })
-    .then(function (j) {
-      message("saved: " + j.action, "ok");
-      // the item usually leaves the queue; stay at the same place in the list
-      var nextKey = list[index + 1] ? list[index + 1].key : null;
-      if (detour) {
-        // back to the item the cell was opened from; if its error has cleared it
-        // has left the still-an-error list and the next one takes its place
-        detour = null;
-        return loadItems(list[index] ? list[index].key : null);
+  function savePlace() {
+    try { sessionStorage.setItem(PLACE, JSON.stringify({ sel: sel, id: current && !detour ? current.id : null, hide: $("hideDone").checked })); } catch (e) { /* private browsing: the place is simply not kept */ }
+  }
+  function readPlace() { try { return JSON.parse(sessionStorage.getItem(PLACE) || "null"); } catch (e) { return null; } }
+
+  // --- loading ---------------------------------------------------------------------
+
+  function load(keepId, thenNextOpen) {
+    var url = sel.kind === "value" ? "/issues?browse=" + enc(sel.id) : "/issues";
+    var jobs = [fetchJSON(url)];
+    if (sel.kind === "record") { jobs.push(fetchJSON("/cells?record=" + enc(sel.id))); }
+    return Promise.all(jobs).then(function (got) {
+      var j = got[0];
+      all = j.issues; groups = j.groups; records = j.records;
+      recordCells = got[1] ? got[1].cells : [];
+      $("counts").textContent = "reviewer " + j.reviewer + " · " + j.answers + " answered this session" + (j.core_only ? " · core fields only" : "");
+      fillRecords(); fillValues(); drawTiles();
+      return rebuild(keepId, thenNextOpen);
+    }).catch(function (e) {
+      // a record or value that is no longer there (a saved place from before a rerun)
+      if (sel.kind !== "group") { sel = { kind: "group", id: 1 }; return load(null, false); }
+      $("item").hidden = true; $("empty").hidden = false; $("empty").textContent = e.message;
+    });
+  }
+
+  // after: true after a save or a mark. The screen then stays on the issue if
+  // it is still open (values left to answer), and otherwise goes to the next
+  // open issue after the place it was at, also when the issue itself has gone
+  // (an abnormal result that a correction made normal, say).
+  function rebuild(keepId, after) {
+    var was = listed.map(function (i) { return i.id; }), wasAt = index;
+    var base = all;
+    if (sel.kind === "group") { base = all.filter(function (i) { return i.group === sel.id; }); }
+    if (sel.kind === "record") { base = all.filter(function (i) { return i.record_id === sel.id; }); }
+    var kept = keepId ? base.filter(function (i) { return i.id === keepId; })[0] : null;
+    var moveOn = after && !(kept && !kept.done);
+    listed = $("hideDone").checked ? base.filter(function (i) { return !i.done || (i === kept && !moveOn); }) : base;
+    var at = kept ? listed.indexOf(kept) : -1;
+    if (moveOn) {
+      // the issues that came after it in the list as it was, in that order
+      var byId = {}; base.forEach(function (i) { byId[i.id] = i; });
+      var next = was.slice(wasAt + 1).map(function (id) { return byId[id]; }).filter(function (i) { return i && !i.done; })[0];
+      var want = next || base.filter(function (i) { return !i.done; })[0];
+      if (want) { at = listed.indexOf(want); }
+      if (at < 0) { at = Math.min(wasAt, listed.length - 1); }
+    } else if (at < 0) {
+      at = listed.findIndex(function (i) { return !i.done; });
+    }
+    index = Math.max(0, at);
+    drawList();
+    return openCurrent();
+  }
+
+  function fillRecords() {
+    var s = $("record"), h = '<option value="">choose a record</option>';
+    records.forEach(function (r) {
+      h += '<option value="' + esc(r.record_id) + '">' + esc(r.record_id) + " · " + (r.open ? r.open + " open" : "done") + "</option>";
+    });
+    s.innerHTML = h; s.value = sel.kind === "record" ? sel.id : "";
+  }
+
+  function shownValue(c) { return c.value_state === "value" ? c.value : c.value_state.replace(/_/g, " "); }
+
+  var browseValues = null;
+  function fillValues() {
+    var s = $("value"), h;
+    if (sel.kind === "record") {
+      h = '<option value="">a value of record ' + esc(sel.id) + "</option>";
+      recordCells.forEach(function (c) {
+        h += '<option value="' + esc(c.id) + '">p' + c.page + " · " + esc(c.name) + " = " + esc(shownValue(c)) + "</option>";
+      });
+      s.innerHTML = h; s.value = ""; return;
+    }
+    h = '<option value="">one value, every record</option>';
+    (browseValues || []).forEach(function (v) {
+      h += '<option value="' + esc(v.parameter + ":" + v.role) + '">' + esc(v.name) + " (" + v.n + ")</option>";
+    });
+    s.innerHTML = h; s.value = sel.kind === "value" ? sel.id : "";
+  }
+
+  function drawTiles() {
+    $("tiles").innerHTML = groups.map(function (g) {
+      var on = sel.kind === "group" && sel.id === g.id;
+      return '<button class="tile g' + g.id + (on ? " on" : "") + (g.open ? "" : " clear") + '" data-g="' + g.id + '" title="' + esc(g.hint) + '">' +
+        '<div class="name">' + g.id + " · " + esc(g.name) + "</div>" +
+        '<span class="left">' + (g.open || (g.issues ? "done" : "none")) + "</span>" +
+        (g.issues && g.open ? '<span class="of">left of ' + g.issues + "</span>" : "") + "</button>";
+    }).join("");
+    Array.prototype.forEach.call($("tiles").querySelectorAll(".tile"), function (b) {
+      b.onclick = function () { choose({ kind: "group", id: Number(b.getAttribute("data-g")) }); };
+    });
+  }
+
+  function listTitle() {
+    var n = listed.length + (listed.length === 1 ? " issue" : " issues");
+    if (sel.kind === "group") { return groupName(sel.id) + " · " + n; }
+    if (sel.kind === "record") { return "record " + sel.id + " · " + n; }
+    var o = $("value").selectedOptions[0];
+    return (o && o.value ? o.textContent : "one value") + " · every record";
+  }
+
+  function drawList() {
+    $("listTitle").textContent = listTitle();
+    var g = sel.kind === "group" ? groups.filter(function (x) { return x.id === sel.id; })[0] : null;
+    $("listHint").textContent = g ? g.hint : sel.kind === "record" ? "Everything left on this record, then all of its values." : "One value read through for every record.";
+    var h = listed.map(function (i, n) {
+      return '<div class="row' + (n === index && !detour ? " on" : "") + '" data-n="' + n + '">' +
+        '<span class="dot ' + (i.done ? "done" : "g" + i.group) + '"></span><span class="rec">' + esc(i.record_id) + "</span>" +
+        '<span class="what" title="' + esc(i.title) + '">' + esc(i.title) + "</span>" +
+        (i.core ? '<span class="tag core">core</span>' : "") + (i.done ? '<span class="tick">&#10003;</span>' : "") + "</div>";
+    }).join("");
+    if (sel.kind === "record") {
+      h += '<div class="sub" id="toggleCells">' + (showCells ? "&#9662;" : "&#9656;") + " every value of record " + esc(sel.id) + " (" + recordCells.length + ")</div>";
+      if (showCells) {
+        h += recordCells.map(function (c, n) {
+          return '<div class="row' + (detour && detour.id === c.id ? " on" : "") + '" data-c="' + n + '"><span class="dot ' + (c.answered ? "done" : c.flagged === "error" ? "g1" : c.flagged ? "g2" : "") + '"></span>' +
+            '<span class="rec">p' + c.page + "</span>" + '<span class="what" title="' + esc(c.name) + '">' + esc(c.name) + "</span>" +
+            '<span class="small">' + esc(shownValue(c)) + "</span></div>";
+        }).join("");
       }
-      // a browsed value stays in its list once answered: move on to the next record
-      if (browsing()) { return loadItems(nextKey || it.key); }
-      return loadItems($("showAnswered").checked || $("stillError").checked ? it.key : nextKey);
-    })
-    .catch(function (e) { message(e.message, "err"); })
-    .then(function () { inFlight = false; $("answer").focus(); });
+    }
+    if (!h) { h = '<div class="sub" style="cursor:default">nothing here</div>'; }
+    $("list").innerHTML = h;
+    Array.prototype.forEach.call($("list").querySelectorAll(".row[data-n]"), function (d) {
+      d.onclick = function () { detour = null; index = Number(d.getAttribute("data-n")); drawList(); openCurrent(); };
+    });
+    Array.prototype.forEach.call($("list").querySelectorAll(".row[data-c]"), function (d) {
+      d.onclick = function () { openDetour(sel.id, recordCells[Number(d.getAttribute("data-c"))].id); };
+    });
+    if ($("toggleCells")) { $("toggleCells").onclick = function () { showCells = !showCells; drawList(); }; }
+    var on = $("list").querySelector(".row.on");
+    if (on && on.scrollIntoView) { on.scrollIntoView({ block: "nearest" }); }
+  }
+
+  // --- one issue -------------------------------------------------------------------
+
+  function openCurrent() {
+    var light = detour || listed[index];
+    if (!light) {
+      current = null; $("item").hidden = true; $("empty").hidden = false;
+      $("empty").textContent = sel.kind === "group" ? (all.length ? "Nothing left in this group." : "Nothing to review.") :
+        sel.kind === "record" ? "No issue on this record. Its values are listed on the left." : "No record holds this value.";
+      savePlace(); return Promise.resolve();
+    }
+    return fetchJSON("/issue?record=" + enc(light.record_id) + "&id=" + enc(light.id)).then(function (j) {
+      current = j.issue; closeUp = null; whole = false;
+      // start on the page of the first value still to answer
+      var todo = current.cells.filter(function (c) { return !c.mine; })[0] || current.cells[0];
+      scanPage = todo ? todo.page : current.page;
+      $("scanBox").classList.remove("zoom");
+      draw(); savePlace();
+    }).catch(function (e) { current = null; $("item").hidden = true; $("empty").hidden = false; $("empty").textContent = e.message; });
+  }
+
+  function draw() {
+    var it = current;
+    $("empty").hidden = true; $("item").hidden = false;
+    $("title").textContent = it.title;
+    $("tags").innerHTML = (it.group ? '<span class="tag g' + it.group + '">' + esc(groupName(it.group)) + "</span>" : '<span class="tag">looked up</span>') +
+      (it.core ? '<span class="tag core">core</span>' : "") +
+      (it.done ? '<span class="tag done">' + (it.kind === "flag" && it.still_flagged ? (it.needs_seen ? "seen" : "answered · the check still names it") : "done") + "</span>" : "");
+    drawWhere();
+    $("why").className = "g" + it.group;
+    $("why").innerHTML = esc(it.why) + (it.rule_id ? "<code>" + esc(it.rule_id) + "</code>" : "");
+    $("why").hidden = !it.why && !it.rule_id;
+    drawScan();
+    $("cells").innerHTML = it.cells.map(function (c) {
+      var extra = [];
+      if (rawSaysMore(c)) { extra.push('raw "' + esc(c.raw_text) + '"'); }
+      if (c.struck) { extra.push("struck"); } if (c.marked) { extra.push("marked"); }
+      if (c.second_reading) { extra.push("second reading " + esc(c.second_reading)); }
+      if (it.pages.length > 1) { extra.push("page " + c.page); }
+      var other = c.flags.filter(function (f) { return f.rule_id !== it.rule_id; }).map(function (f) { return esc(f.message); });
+      return '<tr><td><button class="num" data-k="' + esc(c.key) + '" title="show this value close up">' + c.n + "</button></td>" +
+        "<td>" + esc(c.name) + (c.core ? '<span class="tag core">core</span>' : "") +
+        (extra.length ? '<div class="small">' + extra.join(" · ") + "</div>" : "") +
+        (other.length ? '<div class="small">also: ' + other.join("; ") + "</div>" : "") + "</td>" +
+        '<td><span class="read">' + esc(shownValue(c)) + "</span>" + (c.unit ? ' <span class="small">' + esc(c.unit) + "</span>" : "") +
+        (c.mine ? '<div class="mine">your answer: ' + esc(describe(c.mine)) + "</div>" : "") +
+        (c.others.length ? '<div class="others">others: ' + c.others.map(function (e) { return esc(e.reviewer) + " " + esc(describe(e)); }).join("; ") + "</div>" : "") + "</td>" +
+        '<td><input class="ans" data-k="' + esc(c.key) + '" autocomplete="off" spellcheck="false" placeholder="' + (c.mine ? "answered · type to change" : "= or the value") + '">' +
+        (c.suggestion ? '<div class="small">suggested ' + esc(c.suggestion) + ' <button class="use" data-k="' + esc(c.key) + '" data-v="' + esc(c.suggestion) + '">use</button></div>' : "") + "</td></tr>";
+    }).join("");
+    Array.prototype.forEach.call($("cells").querySelectorAll(".num"), function (b) {
+      b.onclick = function () { closeUp = b.getAttribute("data-k"); whole = false; drawScan(); };
+    });
+    Array.prototype.forEach.call($("cells").querySelectorAll(".use"), function (b) {
+      b.onclick = function () { var i = input(b.getAttribute("data-k")); i.value = b.getAttribute("data-v"); i.focus(); };
+    });
+    Array.prototype.forEach.call($("cells").querySelectorAll("input.ans"), function (i) {
+      i.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); enter(i); } });
+      i.addEventListener("input", function () { message("", ""); });
+    });
+    drawRow();
+    var none = it.cells.length === 0;
+    $("allRead").hidden = none; $("save").hidden = none; $("seen").hidden = !it.needs_seen || it.done;
+    $("back").hidden = !detour;
+    if (shownId !== it.id) { shownId = it.id; shownAt = new Date(); shownMs = Date.now(); message("", ""); }
+    var first = toAnswer()[0] || $("cells").querySelector("input.ans");
+    if (first) { first.focus(); }
+  }
+
+  function drawWhere() {
+    var it = current, pos = detour ? "opened on its own" : "issue " + (index + 1) + " of " + listed.length;
+    $("where").textContent = "record " + it.record_id + (scanPage ? " · page " + scanPage : "") + " · " + pos;
+    $("pageView").href = "/view?record=" + enc(it.record_id) + (scanPage ? "&page=" + scanPage : "");
+  }
+
+  // a number is shown as parsed; its raw text is added only when it says more
+  // than that (a unit, a stray character), not for a trailing zero
+  function rawSaysMore(c) {
+    if (!c.raw_text || c.raw_text === c.value) { return false; }
+    var raw = c.raw_text.trim();
+    return !(/^-?\d+(\.\d+)?$/.test(raw) && Number(raw) === Number(c.value));
+  }
+
+  // the inputs of values with no answer yet, typed or saved
+  function toAnswer() {
+    if (!current) { return []; }
+    return current.cells.filter(function (c) { return !c.mine; }).map(function (c) { return input(c.key); })
+      .filter(function (i) { return i && !i.value.trim(); });
+  }
+
+  // Enter goes to the next value still to answer, and saves from the last one,
+  // so an issue is not saved half answered by a keystroke
+  function enter(from) {
+    if (!from.value.trim()) { save(); return; }
+    var left = toAnswer();
+    if (left.length) { left[0].focus(); } else { save(); }
+  }
+
+  function input(key) {
+    return Array.prototype.filter.call($("cells").querySelectorAll("input.ans"), function (i) { return i.getAttribute("data-k") === key; })[0];
+  }
+
+  // the other cells of the table row, for an issue of one value: the misread
+  // number is often a neighbour that no rule named
+  function drawRow() {
+    var it = current, c = it.cells.length === 1 ? it.cells[0] : null;
+    if (!c || !c.row.length) { $("rowctx").innerHTML = ""; return; }
+    $("rowctx").innerHTML = '<div class="small">the rest of its row on the page (click one to open it)</div><table class="rowctx"><tr>' +
+      c.row.map(function (r) { return "<th>" + esc(r.role + (Number(r.position) > 1 ? " " + r.position : "")) + "</th>"; }).join("") + "</tr><tr>" +
+      c.row.map(function (r) { return '<td class="open" data-k="' + esc(r.key) + '">' + esc(r.raw) + (r.answer ? " &rarr; " + esc(r.answer) : "") + "</td>"; }).join("") + "</tr></table>";
+    Array.prototype.forEach.call($("rowctx").querySelectorAll("td.open"), function (td) {
+      td.onclick = function () { openDetour(it.record_id, "browse|" + it.record_id + "|" + td.getAttribute("data-k")); };
+    });
+  }
+
+  function drawScan() {
+    var it = current, img = $("scan"), t = "&t=" + Date.now(), note = "";
+    var one = closeUp ? it.cells.filter(function (c) { return c.key === closeUp; })[0] : null;
+    var onPage = it.cells.filter(function (c) { return c.page === scanPage; })[0];
+    $("wholePage").hidden = !(one || onPage) || (whole && !one);
+    if (whole && !one && onPage) {
+      // the whole page, with the first of the issue's values on it boxed
+      img.src = "/page?record=" + enc(it.record_id) + "&key=" + enc(onPage.key) + t;
+      note = "the whole page · value " + onPage.n + " is boxed";
+    } else if (one) {
+      // a value the reader did not find has no place of its own: the whole page
+      var noBox = one.value_state === "not_on_page" || !one.has_image;
+      img.src = (noBox ? "/page" : "/snippet") + "?record=" + enc(it.record_id) + "&key=" + enc(one.key) + t;
+      note = "value " + one.n + (noBox ? ": no box for it, the whole page is shown" : " close up");
+    } else if (scanPage) {
+      img.src = "/issueimage?record=" + enc(it.record_id) + "&id=" + enc(it.id) + "&page=" + scanPage + t;
+      var here = it.cells.filter(function (c) { return c.page === scanPage; });
+      var boxed = here.filter(function (c) { return c.has_image && c.value_state !== "not_on_page"; });
+      var unboxed = here.filter(function (c) { return boxed.indexOf(c) < 0; }).map(function (c) { return c.n; });
+      note = !it.cells.length ? "nothing to box: the whole page is shown" :
+        !boxed.length ? "no box for " + (here.length === 1 ? "this value" : "these values") + ": the whole page is shown" :
+        "the values are boxed and numbered as in the list below · click a number for a close-up" +
+        (unboxed.length ? " · no box for value " + unboxed.join(", ") + ": click its number for the whole page" : "");
+    } else { img.removeAttribute("src"); note = "no page for this issue"; }
+    $("scanNote").textContent = note;
+    $("showAll").hidden = !one && !whole;
+    $("pages").innerHTML = it.pages.length > 1 ? it.pages.map(function (p) {
+      return '<button data-p="' + p + '"' + (p === scanPage && !one ? ' class="on"' : "") + ">page " + p + "</button>";
+    }).join(" ") : "";
+    Array.prototype.forEach.call($("pages").querySelectorAll("button"), function (b) {
+      // only the picture changes: what is typed in the list below stays
+      b.onclick = function () { scanPage = Number(b.getAttribute("data-p")); closeUp = null; whole = false; drawScan(); drawWhere(); };
+    });
+  }
+
+  function togglePage() {
+    if (!current) { return; }
+    if (closeUp) {
+      var c = current.cells.filter(function (x) { return x.key === closeUp; })[0];
+      if (c) { scanPage = c.page; }
+      closeUp = null; whole = true;
+    } else { whole = !whole; }
+    drawScan(); drawWhere();
+  }
+
+  function openDetour(record, id) { detour = { record_id: record, id: id }; drawList(); return openCurrent(); }
+
+  // --- answering -------------------------------------------------------------------
+
+  function save() {
+    var it = current; if (!it || inFlight) { return; }
+    var answers = [], blank = 0;
+    it.cells.forEach(function (c) {
+      var text = input(c.key).value.trim();
+      if (text) { answers.push({ key: c.key, answer: text }); } else if (!c.mine) { blank += 1; }
+    });
+    if (!answers.length) {
+      message(blank ? "Answer the values first: = if a value is right as read, or type what the page says." : "Nothing new typed. Skip moves on.", "err");
+      return;
+    }
+    inFlight = true;
+    post("/answers", { record_id: it.record_id, answers: answers, shown_at: isoLocal(shownAt), elapsed_ms: Date.now() - shownMs })
+      .then(function (j) {
+        shownId = null;
+        var text = "saved: " + j.actions.join(", ");
+        return afterChange(it, text).then(function () {
+          // still on it: the check is open and some of its values have no answer
+          if (current && current.id === it.id && !current.done && !detour) {
+            message(text + " · " + blank + " value" + (blank === 1 ? "" : "s") + " of this issue still to answer (= if right as read), or skip", "ok");
+          }
+        });
+      })
+      .catch(function (e) { message(e.message, "err"); })
+      .then(function () { inFlight = false; });
+  }
+
+  function afterChange(it, text) {
+    if (detour) {
+      // back to the list where it was; the issue the value was opened from may have cleared
+      detour = null;
+      return load(listed[index] ? listed[index].id : null, false).then(function () { message(text, "ok"); });
+    }
+    return load(it.id, true).then(function () { message(text, "ok"); });
+  }
+
+  function markSeen() {
+    var it = current; if (!it || inFlight) { return; }
+    inFlight = true;
+    post("/seen", { record_id: it.record_id, issue: it.id })
+      .then(function () { shownId = null; return afterChange(it, "marked as seen"); })
+      .catch(function (e) { message(e.message, "err"); })
+      .then(function () { inFlight = false; });
+  }
+
+  function allRead() {
+    if (!current) { return; }
+    current.cells.forEach(function (c) { var i = input(c.key); if (!i.value.trim() && !c.mine) { i.value = "="; } });
+    var first = $("cells").querySelector("input.ans"); if (first) { first.focus(); }
   }
 
   function move(delta) {
-    if (detour) { detour = null; show(); return; }
-    var n = visible().length; if (!n) { return; }
-    index = (index + delta + n) % n; show();
+    if (detour) { detour = null; drawList(); openCurrent(); return; }
+    if (!listed.length) { return; }
+    index = (index + delta + listed.length) % listed.length;
+    drawList(); openCurrent();
   }
 
-  function togglePage() { $("image").classList.toggle("page"); show(); }
+  function choose(next) {
+    sel = next; detour = null; showCells = false; index = 0;
+    return load(null, false);
+  }
 
-  $("answer").addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); submit(); } });
+  function stepRecord(delta) {
+    if (!records.length) { return; }
+    var at = sel.kind === "record" ? records.findIndex(function (r) { return r.record_id === sel.id; }) : (delta > 0 ? -1 : 0);
+    choose({ kind: "record", id: records[(at + delta + records.length) % records.length].record_id });
+  }
+
+  // --- wiring ----------------------------------------------------------------------
+
+  $("record").onchange = function () { choose(this.value ? { kind: "record", id: this.value } : { kind: "group", id: 1 }); };
+  $("value").onchange = function () {
+    if (!this.value) { if (sel.kind === "value") { choose({ kind: "group", id: 1 }); } return; }
+    if (sel.kind === "record") { openDetour(sel.id, this.value); this.value = ""; } else { choose({ kind: "value", id: this.value }); }
+  };
+  $("prevRecord").onclick = function () { stepRecord(-1); };
+  $("nextRecord").onclick = function () { stepRecord(1); };
+  $("hideDone").onchange = function () {
+    var at = listed[index] ? listed[index].id : null, away = detour;
+    rebuild(at, false).then(function () { if (away) { openDetour(away.record_id, away.id); } });
+  };
+  $("prev").onclick = function () { move(-1); };
+  $("next").onclick = function () { move(1); };
+  $("save").onclick = save;
+  $("allRead").onclick = allRead;
+  $("seen").onclick = markSeen;
+  $("back").onclick = function (e) { e.preventDefault(); move(0); };
+  $("showAll").onclick = function (e) { e.preventDefault(); closeUp = null; whole = false; drawScan(); };
+  $("wholePage").onclick = function (e) { e.preventDefault(); togglePage(); };
+  $("scan").onclick = function () { $("scanBox").classList.toggle("zoom"); };
   document.addEventListener("keydown", function (e) {
     if (!e.altKey) { return; }
     if (e.key === "ArrowLeft") { e.preventDefault(); move(-1); }
     else if (e.key === "ArrowRight") { e.preventDefault(); move(1); }
+    else if (e.key === "a" || e.key === "A") { e.preventDefault(); allRead(); }
     else if (e.key === "p" || e.key === "P") { e.preventDefault(); togglePage(); }
-    else if ((e.key === "s" || e.key === "S") && $("useSuggestion")) { e.preventDefault(); $("useSuggestion").click(); }
   });
-  $("prev").onclick = function () { move(-1); };
-  $("next").onclick = function () { move(1); };
-  $("snippet").onclick = togglePage;
-  $("showAnswered").onchange = function () { detour = null; loadItems(); };
-  $("stillError").onchange = function () { detour = null; index = 0; loadItems(); };
-  $("ruleFilter").onchange = function () { detour = null; index = 0; show(); };
-  $("browse").onchange = function () { detour = null; index = 0; loadItems(); };
   $("finish").onclick = function () {
     if (!confirm("End the review session? The session's start and end are written now.")) { return; }
     fetchJSON("/quit", { method: "POST" }).then(function () {
       document.body.innerHTML = '<p style="padding:40px;text-align:center">Session ended. You can close this tab.</p>';
     }).catch(function (e) { message(e.message, "err"); });
   };
-  window.addEventListener("beforeunload", function () { /* the server writes the session row when it stops */ });
+
   var place = readPlace() || {};
-  $("showAnswered").checked = !!place.answered;
-  $("stillError").checked = !!place.still;
-  wantRule = place.rule || null;
-  // a value sent from the page view opens beside the list, like one opened from a row
+  if (place.sel && place.sel.kind) { sel = place.sel; }
+  $("hideDone").checked = !!place.hide;
+  // a value sent from the page view opens on its own, beside the list
   var params = new URLSearchParams(location.search);
-  fetchJSON("/values").then(function (j) {
-    j.values.forEach(function (v) {
-      var o = document.createElement("option");
-      o.value = v.parameter + ":" + v.role; o.textContent = v.name + " (" + v.n + ")";
-      $("browse").appendChild(o);
+  fetchJSON("/values").then(function (j) { browseValues = j.values; })
+    .catch(function () { /* the worklist still works without the list of values */ })
+    .then(function () { return load(place.id, false); })
+    .then(function () {
+      if (params.get("record") && params.get("key")) {
+        history.replaceState(null, "", "/");
+        return openDetour(params.get("record"), "browse|" + params.get("record") + "|" + params.get("key"));
+      }
     });
-    if (place.browse) { $("browse").value = place.browse; }
-  }).catch(function () { /* the queue still works without the list of values */ }).then(function () {
-    return loadItems(place.key);
-  }).then(function () {
-    if (params.get("record") && params.get("key")) {
-      history.replaceState(null, "", "/");
-      openCell(params.get("record"), params.get("key"));
-    }
-  });
 })();
 </script>
 </body>
