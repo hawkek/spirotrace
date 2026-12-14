@@ -244,20 +244,45 @@ class Resolved:
     accepted has been read differently since. Filled by the caller."""
     events_count: int = 0
     reviewers: frozenset[str] = frozenset()
+    _keys_by_record: dict[str, list[ObservationKey]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _open_by_record: dict[str, list[Flag]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _open_made_from: tuple[int, int] = field(default=(0, -1), repr=False, compare=False)
 
     def of_record(self, record_id: str) -> dict[ObservationKey, ResolvedValue]:
-        return {
-            k: v for k, v in self.values.items() if v.observation.record_id == record_id
-        }
+        """The record's values (a new dict each call, in the order of ``values``).
+
+        The keys are grouped by record once: export and derive ask for every
+        record in turn, and scanning every value each time was most of the time
+        export took. Only the keys are remembered, so a value replaced in
+        ``values`` afterwards is the one returned; the grouping is made again
+        when keys were added or removed.
+        """
+        keys = self._keys_by_record
+        if keys is None or sum(len(v) for v in keys.values()) != len(self.values):
+            keys = {}
+            for k, v in self.values.items():
+                keys.setdefault(v.observation.record_id, []).append(k)
+            self._keys_by_record = keys
+        return {k: self.values[k] for k in keys.get(record_id, ())}
 
     def open_flags(self, record_id: str) -> list[Flag]:
-        return [
-            r.flag
-            for r in self.flags_resolved
-            if r.flag.record_id == record_id
-            and r.change != "cleared"
-            and r.flag.severity in (Severity.ERROR, Severity.CHECK)
-        ]
+        """The record's flags still open after review (errors and checks)."""
+        made_from = (id(self.flags_resolved), len(self.flags_resolved))
+        if self._open_by_record is None or self._open_made_from != made_from:
+            by: dict[str, list[Flag]] = {}
+            for r in self.flags_resolved:
+                if r.change != "cleared" and r.flag.severity in (
+                    Severity.ERROR,
+                    Severity.CHECK,
+                ):
+                    by.setdefault(r.flag.record_id, []).append(r.flag)
+            self._open_by_record = by
+            self._open_made_from = made_from
+        return list(self._open_by_record.get(record_id, ()))
 
 
 def resolve_records(

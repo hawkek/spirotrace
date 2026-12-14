@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -168,6 +169,25 @@ def render_page(data: bytes, index: int, dpi: int, rotation: int = 0) -> Image.I
     finally:
         doc.close()
     return img
+
+
+def page_pixel_size(
+    data: bytes, index: int, dpi: int, rotation: int = 0
+) -> tuple[int, int]:
+    """The size :func:`render_page` gives the page, without drawing it.
+
+    The page's own size in points (its stored rotation applied) times the
+    scale, each side rounded up, with the sides swapped for a quarter turn.
+    """
+    doc = pdfium.PdfDocument(data)
+    try:
+        width, height = doc[index].get_size()
+    finally:
+        doc.close()
+    if rotation % 180 == 90:
+        width, height = height, width
+    scale = dpi / 72
+    return math.ceil(width * scale), math.ceil(height * scale)
 
 
 def ink_fraction(

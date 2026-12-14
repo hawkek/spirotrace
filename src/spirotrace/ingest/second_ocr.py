@@ -34,7 +34,7 @@ from spirotrace.model import (
     kind_of,
 )
 
-from .pdf import render_page
+from .pdf import page_pixel_size, render_page
 from .tesseract import CELL_CONFIG_LABEL, TesseractError, TesseractLike
 
 SECOND_OCR_DIR = "second_ocr"
@@ -221,6 +221,7 @@ class SecondOcrStats:
 
 
 Renderer = Callable[[bytes, int, int, int], Image.Image]
+Sizer = Callable[[bytes, int, int, int], tuple[int, int]]
 
 
 def second_read_records(
@@ -231,41 +232,68 @@ def second_read_records(
     cache: SecondOcrCache,
     *,
     render: Renderer = render_page,
+    size: Sizer | None = None,
 ) -> SecondOcrStats:
     """Re-read every eligible observation of ``records``; updates them in place.
 
     ``data`` is the PDF's bytes; ``pages`` its page rows (rotation and skew).
     A Tesseract failure ends that record's readings with the condition
     ``second_reading_failed``; the other records go on.
+
+    A page is drawn only when one of its cells is not in the cache: ``size``
+    gives the drawn size without drawing (by default for the default
+    renderer), which is all the cache key needs. A rerun whose readings are
+    all cached then draws nothing; before, it drew every page at 450 dpi to
+    learn its size.
     """
     stats = SecondOcrStats()
     by_number: Mapping[int, Page] = {p.page: p for p in pages}
     images: dict[int, Image.Image] = {}
+    sizes: dict[int, tuple[int, int]] = {}
+    if size is None and render is render_page:
+        size = page_pixel_size
 
     def image_of(n: int) -> Image.Image:
         if n not in images:
             images[n] = render(data, n - 1, DPI, by_number[n].rotation)
+            sizes[n] = images[n].size  # the drawn size is the one that counts
         return images[n]
+
+    def size_of(n: int) -> tuple[int, int]:
+        if n not in sizes:
+            if size is None:
+                return image_of(n).size
+            try:
+                sizes[n] = size(data, n - 1, DPI, by_number[n].rotation)
+            except Exception:  # noqa: BLE001 - any doubt: draw the page as before
+                return image_of(n).size
+        return sizes[n]
 
     for rec in records:
         for key, obs in list(rec.observations.items()):
             if not eligible(obs) or key.page not in by_number:
                 continue
             page = by_number[key.page]
-            img = image_of(key.page)
-            box = crop_box(obs, page, img.size)
+            box = crop_box(obs, page, size_of(key.page))
+            ck: CacheKey = (key.page, box, tool.version, CELL_CONFIG_LABEL)
+            hit = cache.get(ck)
+            if hit is None and key.page not in images:
+                # not cached under the expected size (a new cell, or one too
+                # small to read): draw the page and take the box from the drawn
+                # size, so a size worked out wrongly costs time, never a reading
+                box = crop_box(obs, page, image_of(key.page).size)
+                ck = (key.page, box, tool.version, CELL_CONFIG_LABEL)
+                hit = cache.get(ck)
             if box[2] - box[0] < MIN_CROP_PX or box[3] - box[1] < MIN_CROP_PX:
                 stats.skipped_small += 1
                 continue
             stats.cells += 1
-            ck: CacheKey = (key.page, box, tool.version, CELL_CONFIG_LABEL)
-            hit = cache.get(ck)
             if hit is not None:
                 reading, conf = hit
                 stats.cached += 1
             else:
                 try:
-                    reading, conf = tool.cell(img.crop(box))
+                    reading, conf = tool.cell(image_of(key.page).crop(box))
                 except TesseractError as exc:
                     stats.failed_records += 1
                     stats.records_failed.append(rec.record_id)

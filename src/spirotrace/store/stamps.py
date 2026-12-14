@@ -7,6 +7,7 @@ stage compares every field but ``written_at`` with what it would write now.
 
 from __future__ import annotations
 
+import functools
 import subprocess
 from collections.abc import Mapping
 from datetime import datetime
@@ -23,11 +24,13 @@ STORE_SCHEMA_VERSION = 1
 STAMP_FILE = "stamp.json"
 
 
+@functools.lru_cache(maxsize=8)
 def code_version(package_dir: Path | None = None) -> str:
     """The package version, plus the short git commit when run from a checkout.
 
     A development run is then distinguishable from a release; the git call is
-    best effort and never fails the run.
+    best effort and never fails the run. Asked once per process: a reader that
+    asks per file started git once per report.
     """
     here = package_dir or Path(__file__).resolve().parent
     try:

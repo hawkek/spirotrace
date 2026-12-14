@@ -440,3 +440,33 @@ def test_an_answer_with_no_recorded_text_or_no_key_is_never_set_aside() -> None:
     )
     live, stale = live_events([ev(1, "as_read"), orphan], store)
     assert len(live) == 2 and stale == []
+
+
+def test_of_record_and_open_flags_give_each_record_its_own() -> None:
+    a = cells({**CONSISTENT, (P.FVC, R.Z): "x"}, "11")
+    b = cells(CONSISTENT, "12")
+    store = RawStore(
+        records=[
+            ReadRecord(r.record, dict(r.observations), list(r.conditions))
+            for r in (a, b)
+        ],
+        flags=run(a, b),
+    )
+    res = resolve_records(store, merge_events([]), default_settings())
+    for rid in ("11", "12"):
+        want = {k for k, v in res.values.items() if v.observation.record_id == rid}
+        assert set(res.of_record(rid)) == want and want
+    assert res.of_record("11") is not res.of_record("11")  # the caller's own dict
+    assert res.of_record("nobody") == {}
+    assert {f.record_id for f in res.open_flags("11")} == {"11"}
+    assert res.open_flags("12") == [] and res.open_flags("nobody") == []
+
+
+def test_of_record_gives_a_value_replaced_after_the_first_call() -> None:
+    from dataclasses import replace
+
+    store = store_of(CONSISTENT)
+    res = resolve_records(store, merge_events([]), default_settings())
+    before = res.of_record("11")[key()]
+    res.values[key()] = replace(before, status="confirmed")
+    assert res.of_record("11")[key()].status == "confirmed"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import functools
 import re
 import statistics
 from collections.abc import Sequence
@@ -19,8 +20,14 @@ def norm(s: str) -> str:
     return _NORM_RE.sub("", s.lower())
 
 
+@functools.lru_cache(maxsize=200_000)
 def ratio(a: str, b: str) -> float:
-    """Similarity of two strings, 0 to 1."""
+    """Similarity of two strings, 0 to 1.
+
+    Remembered: reports of one layout hold the same words, so a run asks for
+    the same pairs over and over (about 750,000 calls for 5,400 distinct pairs
+    on 200 reports), and the answer depends on the two strings only.
+    """
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 
