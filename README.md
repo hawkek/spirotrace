@@ -2,7 +2,7 @@
 
 **Traceable extraction of lung function data from printed and scanned reports.**
 
-> Status: early development. Nothing here is ready for use yet. The working prototype that this package replaces is not public; this repository is being built up from it module by module, with tests.
+> Status: early development. There is no usable release yet. The commands `init`, `run`, `review` and `export` work in the development study; reading reports needs a layout reader, and the study's two are site-specific and not in this repository. The prototype that this package replaces is not public.
 
 ## Statement of need
 
@@ -22,8 +22,8 @@ Similar tools exist ([PFT-Extractor](https://github.com/lindseyboulet/PFT-Extrac
 
 | Tier | Contents |
 | --- | --- |
-| Research MVP | Two report layouts, deterministic extraction, provenance on every value, core checks, review corrections as an event log, derived variables (ATS/ERS 2022 pattern, severity, PRISm, bronchodilator response) after review, GLI recalculation via [rspiro](https://cran.r-project.org/package=rspiro), reference-standard evaluation |
-| v1.0 | Add-your-own layout templates, a local browser review app, documentation |
+| Research MVP | Two report layouts, deterministic extraction, provenance on every value, core checks, a local browser review app with corrections kept as an event log, derived variables (ATS/ERS 2022 pattern, severity, PRISm, bronchodilator response) after review, GLI recalculation via [rspiro](https://cran.r-project.org/package=rspiro), reference-standard evaluation |
+| v1.0 | Add-your-own layout templates, documentation |
 | Later | Installers for non-programmers, template editor, further OCR engines |
 
 ## Data protection
@@ -31,7 +31,7 @@ Similar tools exist ([PFT-Extractor](https://github.com/lindseyboulet/PFT-Extrac
 spirotrace is meant for clinical reports. Please:
 
 - **never** attach a report, a screenshot of one, or extracted values to an issue or pull request;
-- report layout problems with the masked, structure-only survey output instead (instructions will be in the docs);
+- describe layout problems in words instead (see [CONTRIBUTING.md](CONTRIBUTING.md));
 - check that your ethics and data-access approvals cover your use.
 
 Outputs written to a project's `share/` folder are masked or aggregate by default. Whether any file may be shared is a decision for your study's governance, not something the software can certify.
