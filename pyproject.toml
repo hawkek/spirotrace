@@ -11,14 +11,14 @@ requires-python = ">=3.11"
 authors = [{ name = "Kirsty Hawke" }]
 keywords = ["spirometry", "lung function", "PDF extraction", "OCR", "data quality", "GLI"]
 classifiers = [
-    "Development Status :: 1 - Planning",
+    "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Medical Science Apps.",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
 ]
 # Dependencies are added as modules are ported (planned: pdfplumber, pypdfium2, Pillow, numpy, openpyxl, PyYAML).
-# openpyxl: coding workbooks (evaluate) and, later, the export workbook.
+# openpyxl: coding workbooks (evaluate) and the export workbooks.
 # pdfplumber: words and characters of the text layer (ingest).
 # pypdfium2 and Pillow: page images for the blank-page ink check and the image rules (ingest).
 dependencies = ["openpyxl>=3.1", "pdfplumber>=0.11", "pypdfium2>=4.30", "Pillow>=10"]
